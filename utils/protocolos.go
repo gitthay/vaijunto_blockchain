@@ -2,8 +2,7 @@ package utils
 
 import (
 	"encoding/json"
-	"time"utils2 "vaiJunto/utils"
-
+	"time"
 )
 
 // Data representa estritamente o dia, mês e ano
@@ -17,7 +16,7 @@ type Data struct {
 type Trecho struct {
 	Origem         string    `json:"origem"`
 	Destino        string    `json:"destino"`
-	DataPartida    utils2.Data      `json:"data_partida"`    // Aponta exclusivamente para o Dia/Mês/Ano
+	DataPartida    Data      `json:"data_partida"`    // Aponta exclusivamente para o Dia/Mês/Ano
 	HorarioPartida time.Time `json:"horario_partida"` // Define a hora/minuto da saída
 	HorarioChegada time.Time `json:"horario_chegada"` // Define a hora/minuto da chegada
 	Preco          float64   `json:"preco"`
