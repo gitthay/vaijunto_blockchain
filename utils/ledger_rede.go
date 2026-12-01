@@ -23,6 +23,30 @@ func iniciarLedgerDistribuido(mux *http.ServeMux) error {
 	if len(peers) == 0 {
 		return nil
 	}
+
+	// Rotas auxiliares de validação de conclusão e descoberta de endereço entre empresas
+	mux.HandleFunc("/api/ledger/validar-conclusao", handlerValidarConclusao)
+	mux.HandleFunc("/api/ledger/endereco", func(w http.ResponseWriter, q *http.Request) {
+		if q.Method != http.MethodGet {
+			http.Error(w, "método inválido", 405)
+			return
+		}
+		email := strings.TrimSpace(q.URL.Query().Get("email"))
+		end, err := enderecoDoUsuario(email)
+		if err != nil {
+			http.NotFound(w, q)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(RespostaEndereco{Email: email, Endereco: end})
+	})
+
+	// Quando o Consenso BFT (NoConsensoLocal) está ativo, o consórcio opera 100% descentralizado
+	// (qualquer uma das 4 empresas propõe e confirma blocos com quórum 3/4, sem líder fixo).
+	if NoConsensoLocal != nil {
+		return nil
+	}
+
 	lider := os.Getenv("VJ_LEDGER_LIDER_ID")
 	if lider == "" {
 		lider = "empresaA"
@@ -39,21 +63,6 @@ func iniciarLedgerDistribuido(mux *http.ServeMux) error {
 	}
 	redeFinanceira = r
 	mux.Handle("/ledger/", h)
-	mux.HandleFunc("/api/ledger/validar-conclusao", handlerValidarConclusao)
-	mux.HandleFunc("/api/ledger/endereco", func(w http.ResponseWriter, q *http.Request) {
-		if q.Method != http.MethodGet {
-			http.Error(w, "método inválido", 405)
-			return
-		}
-		email := strings.TrimSpace(q.URL.Query().Get("email"))
-		end, err := enderecoDoUsuario(email)
-		if err != nil {
-			http.NotFound(w, q)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(RespostaEndereco{Email: email, Endereco: end})
-	})
 	go func() {
 		for {
 			_ = r.Sincronizar()
@@ -63,6 +72,10 @@ func iniciarLedgerDistribuido(mux *http.ServeMux) error {
 	return nil
 }
 func sincronizarLedger() error {
+	if NoConsensoLocal != nil {
+		_, err := NoConsensoLocal.SincronizarComPeers()
+		return err
+	}
 	if redeFinanceira == nil {
 		return nil
 	}
@@ -72,6 +85,10 @@ func sincronizarLedger() error {
 	return nil
 }
 func submeterDistribuido(tx blockchain.Transacao) (blockchain.Bloco, error) {
+	if NoConsensoLocal != nil {
+		_, _ = NoConsensoLocal.SincronizarComPeers()
+		return NoConsensoLocal.ProporEConfirmarBloco([]blockchain.Transacao{tx})
+	}
 	r, err := redeFinanceira.Enviar(tx)
 	if err != nil {
 		return blockchain.Bloco{}, err

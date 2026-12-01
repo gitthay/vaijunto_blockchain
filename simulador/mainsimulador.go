@@ -97,7 +97,7 @@ func publicarCaronasCenarioConsorcio(servidores []string, assentosPorCarona int,
 }
 
 func main() {
-	servidoresFlag := flag.String("servers", "localhost:8081,localhost:8082,localhost:8083", "Endereços TCP dos servidores das empresas do consórcio separados por vírgula")
+	servidoresFlag := flag.String("servers", "localhost:8081,localhost:8082,localhost:8083,localhost:8084", "Endereços TCP dos servidores das empresas do consórcio separados por vírgula")
 	qtdPassageiros := flag.Int("clientes", 30, "Quantidade de passageiros simultâneos gerando buscas e reservas")
 	assentosOferta := flag.Int("assentos", 10, "Quantidade de assentos ofertados em cada trecho para o teste de carga")
 	maxWorkersSimultaneos := flag.Int("fila", 45, "Tamanho máximo de conexões simultâneas na fila de disparo")
