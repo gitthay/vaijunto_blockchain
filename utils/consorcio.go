@@ -126,12 +126,22 @@ func IniciarConsorcio(enderecoHTTP string, listaPeers string) {
 		}
 		muPeers.RUnlock()
 
+		validadoresAutorizados := make(map[string]string)
+		for _, par := range strings.Split(os.Getenv("VJ_VALIDADORES"), ",") {
+			partes := strings.SplitN(strings.TrimSpace(par), "=", 2)
+			if len(partes) == 2 && strings.TrimSpace(partes[0]) != "" && strings.TrimSpace(partes[1]) != "" {
+				validadoresAutorizados[strings.TrimSpace(partes[0])] = strings.TrimSpace(partes[1])
+			}
+		}
+
 		no, err := blockchain.NovoNoConsenso(blockchain.ConfigConsenso{
-			ValidadorID:      EmpresaAtualID,
-			Carteira:         CarteiraValidador,
-			Cadeia:           CadeiaLocal,
-			Peers:            urlsPeers,
-			TotalValidadores: len(urlsPeers) + 1,
+			ValidadorID:            EmpresaAtualID,
+			Carteira:               CarteiraValidador,
+			Cadeia:                 CadeiaLocal,
+			Peers:                  urlsPeers,
+			TotalValidadores:       len(urlsPeers) + 1,
+			ValidadoresAutorizados: validadoresAutorizados,
+			AutorizarTransacao:     autorizarConclusaoDistribuida,
 		})
 		if err != nil {
 			RegistrarLog("[ERRO CONSENSO] Falha ao inicializar nó de consenso: %v", err)

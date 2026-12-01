@@ -235,6 +235,9 @@ func acaoConsultarEndereco(req MensagemRequisicao) MensagemResposta {
 // da empresa, e o adiciona à cadeia. A máquina de estado rejeita saldo insuficiente e nonce inválido.
 // O chamador DEVE estar segurando muCadeia.
 func submeterTransacaoLocked(tx blockchain.Transacao) (blockchain.Bloco, error) {
+	if NoConsensoLocal != nil && len(PeersConsorcio) > 0 {
+		return submeterDistribuido(tx)
+	}
 	if redeFinanceira != nil {
 		return submeterDistribuido(tx)
 	}

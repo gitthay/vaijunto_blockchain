@@ -5,6 +5,10 @@ services:
     container_name: vaijunto_empresa_a
     environment:
       - VJ_EMISSORES=${VJ_EMISSORES:-}
+      - VJ_VALIDADORES=${VJ_VALIDADORES:-}
+      - VJ_LEDGER_LIDER_ID=${VJ_LEDGER_LIDER_ID:-empresaA}
+      - VJ_LEDGER_LIDER_PUBLICA=${VJ_LEDGER_LIDER_PUBLICA:-}
+      - VJ_LEDGER_LIDER_URL=${VJ_LEDGER_LIDER_URL:-http://${IP_A:-empresaA}:9081}
     command:
       - "-id=empresaA"
       - "-tcp=:8081"
@@ -23,6 +27,10 @@ services:
     container_name: vaijunto_empresa_b
     environment:
       - VJ_EMISSORES=${VJ_EMISSORES:-}
+      - VJ_VALIDADORES=${VJ_VALIDADORES:-}
+      - VJ_LEDGER_LIDER_ID=${VJ_LEDGER_LIDER_ID:-empresaA}
+      - VJ_LEDGER_LIDER_PUBLICA=${VJ_LEDGER_LIDER_PUBLICA:-}
+      - VJ_LEDGER_LIDER_URL=${VJ_LEDGER_LIDER_URL:-http://${IP_A:-empresaA}:9081}
     command:
       - "-id=empresaB"
       - "-tcp=:8082"
@@ -41,6 +49,10 @@ services:
     container_name: vaijunto_empresa_c
     environment:
       - VJ_EMISSORES=${VJ_EMISSORES:-}
+      - VJ_VALIDADORES=${VJ_VALIDADORES:-}
+      - VJ_LEDGER_LIDER_ID=${VJ_LEDGER_LIDER_ID:-empresaA}
+      - VJ_LEDGER_LIDER_PUBLICA=${VJ_LEDGER_LIDER_PUBLICA:-}
+      - VJ_LEDGER_LIDER_URL=${VJ_LEDGER_LIDER_URL:-http://${IP_A:-empresaA}:9081}
     command:
       - "-id=empresaC"
       - "-tcp=:8083"
@@ -59,6 +71,10 @@ services:
     container_name: vaijunto_empresa_d
     environment:
       - VJ_EMISSORES=${VJ_EMISSORES:-}
+      - VJ_VALIDADORES=${VJ_VALIDADORES:-}
+      - VJ_LEDGER_LIDER_ID=${VJ_LEDGER_LIDER_ID:-empresaA}
+      - VJ_LEDGER_LIDER_PUBLICA=${VJ_LEDGER_LIDER_PUBLICA:-}
+      - VJ_LEDGER_LIDER_URL=${VJ_LEDGER_LIDER_URL:-http://${IP_A:-empresaA}:9081}
     command:
       - "-id=empresaD"
       - "-tcp=:8084"

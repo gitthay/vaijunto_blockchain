@@ -25,9 +25,10 @@ type ConfigConsenso struct {
 	ValidadorID            string
 	Carteira               *Carteira
 	Cadeia                 *Blockchain
-	Peers                  []string          // URLs HTTP dos demais nós do consórcio
-	TotalValidadores       int               // Total de empresas do consórcio (ex.: 4 -> quórum BFT = 3)
-	ValidadoresAutorizados map[string]string // Opcional: mapa endereco -> chavePublicaHex dos nós autorizados
+	Peers                  []string                // URLs HTTP dos demais nós do consórcio
+	TotalValidadores       int                     // Total de empresas do consórcio (ex.: 4 -> quórum BFT = 3)
+	ValidadoresAutorizados map[string]string       // Opcional: mapa endereco -> chavePublicaHex dos nós autorizados
+	AutorizarTransacao     func(Transacao) error   // Opcional: validação extra de domínio (ex.: conclusão de reserva)
 	TimeoutHTTP            time.Duration
 }
 
@@ -43,14 +44,22 @@ type IdentidadeNo struct {
 
 // NoConsenso coordena a proposição de blocos, votação assinada (Ed25519),
 // tolerância à queda de nós, sincronização pós-queda e rejeição automática de históricos adulterados.
+type votoAltura struct {
+	hash       string
+	proponente string
+}
+
 type NoConsenso struct {
-	mu                     sync.Mutex
+	mu                     sync.Mutex // Protege apenas estado local/cadeia/votos (NUNCA mantido durante I/O HTTP)
+	muProposta             sync.Mutex // Serializa propostas originadas por este nó
 	validadorID            string
 	carteira               *Carteira
 	cadeia                 *Blockchain
 	peers                  []string
 	totalValidadores       int
 	validadoresAutorizados map[string]string
+	autorizarTransacao     func(Transacao) error
+	votosEmitidos          map[uint64]votoAltura // indice -> voto na altura (desempate determinístico por proponente)
 	clienteHTTP            *http.Client
 }
 
@@ -117,6 +126,8 @@ func NovoNoConsenso(cfg ConfigConsenso) (*NoConsenso, error) {
 		peers:                  peersLimpos,
 		totalValidadores:       total,
 		validadoresAutorizados: autorizados,
+		autorizarTransacao:     cfg.AutorizarTransacao,
+		votosEmitidos:          make(map[uint64]votoAltura),
 		clienteHTTP:            &http.Client{Timeout: timeout},
 	}, nil
 }
@@ -213,68 +224,125 @@ func (n *NoConsenso) ValidarCadeiaComQuorum(blocos []Bloco) error {
 
 // ProporEConfirmarBloco cria um bloco candidato com as transações informadas, coleta votos
 // assinados dos peers em paralelo, verifica o quórum e confirma o bloco em toda a rede.
+// Nunca segura o lock principal durante chamadas HTTP (evita deadlock quando 2 nós propõem ao mesmo tempo).
 func (n *NoConsenso) ProporEConfirmarBloco(transacoes []Transacao) (Bloco, error) {
 	if len(transacoes) == 0 {
 		return Bloco{}, ErrSemTransacoesParaBloco
 	}
 
-	n.mu.Lock()
-	defer n.mu.Unlock()
+	n.muProposta.Lock()
+	defer n.muProposta.Unlock()
 
-	// 1. Pré-valida transações na máquina de estados local (rejeita gasto duplo/nonce antes de propor)
-	if est := n.cadeia.Estado(); est != nil {
-		if err := est.ValidarTransacoes(transacoes); err != nil {
+	const maxTentativas = 3
+	var ultimoErro error
+
+	for tentativa := 0; tentativa < maxTentativas; tentativa++ {
+		if tentativa > 0 {
+			// Em caso de disputa concorrente de altura entre 2 proponentes, sincroniza e tenta na nova altura
+			_, _ = n.SincronizarComPeers()
+			time.Sleep(time.Duration(25*(tentativa+1)) * time.Millisecond)
+		}
+
+		// 1. Pré-validação de regras de domínio (fora do lock de cadeia)
+		if n.autorizarTransacao != nil {
+			for _, tx := range transacoes {
+				if err := n.autorizarTransacao(tx); err != nil {
+					return Bloco{}, fmt.Errorf("%w: %v", ErrPropostaRejeitada, err)
+				}
+			}
+		}
+
+		// 2. Valida na máquina de estados e monta bloco candidato sob lock curto (sem I/O de rede)
+		n.mu.Lock()
+		if est := n.cadeia.Estado(); est != nil {
+			if err := est.ValidarTransacoes(transacoes); err != nil {
+				n.mu.Unlock()
+				return Bloco{}, fmt.Errorf("%w: %v", ErrPropostaRejeitada, err)
+			}
+		}
+		topo := n.cadeia.UltimoBloco()
+		bloco, err := NovoBloco(topo, transacoes, n.validadorID, n.carteira, time.Now().Unix())
+		if err != nil {
+			n.mu.Unlock()
 			return Bloco{}, fmt.Errorf("%w: %v", ErrPropostaRejeitada, err)
 		}
-	}
-
-	// 2. Cria bloco candidato encadeado ao topo atual (já contém o 1º voto: o do proponente)
-	bloco, err := NovoBloco(n.cadeia.UltimoBloco(), transacoes, n.validadorID, n.carteira, time.Now().Unix())
-	if err != nil {
-		return Bloco{}, fmt.Errorf("%w: %v", ErrPropostaRejeitada, err)
-	}
-
-	// 3. Solicita votos assinados aos pares em paralelo
-	votosColetados := n.coletarVotosPeers(bloco)
-	vistos := map[string]bool{n.carteira.Endereco: true}
-	for _, voto := range votosColetados {
-		if vistos[voto.Endereco] {
+		// Se já votamos em outro proponente de maior precedência nesta altura, libera e ressincroniza
+		if anteriorVoto, jaVotou := n.votosEmitidos[bloco.Indice]; jaVotou && anteriorVoto.hash != bloco.Hash && anteriorVoto.proponente < bloco.ProponenteEndereco {
+			n.mu.Unlock()
+			ultimoErro = fmt.Errorf("%w: altura #%d em disputa concorrente", ErrQuorumNaoAtingido, bloco.Indice)
 			continue
 		}
-		if err := n.verificarValidadorAutorizado(voto.Endereco, voto.ChavePublica); err != nil {
+		n.votosEmitidos[bloco.Indice] = votoAltura{hash: bloco.Hash, proponente: bloco.ProponenteEndereco}
+		n.mu.Unlock()
+
+		// 3. Solicita votos assinados aos pares em paralelo (SEM segurar n.mu -> zero deadlock!)
+		votosColetados := n.coletarVotosPeers(bloco)
+		vistos := map[string]bool{n.carteira.Endereco: true}
+		for _, voto := range votosColetados {
+			if vistos[voto.Endereco] {
+				continue
+			}
+			if err := n.verificarValidadorAutorizado(voto.Endereco, voto.ChavePublica); err != nil {
+				continue
+			}
+			if err := ValidarIdentidadeAssinada(voto.Endereco, voto.ChavePublica, []byte(bloco.Hash), voto.Assinatura); err != nil {
+				continue
+			}
+			vistos[voto.Endereco] = true
+			bloco.Votos = append(bloco.Votos, voto)
+		}
+
+		// 4. Exige quórum mínimo antes de confirmar
+		if err := n.ValidarQuorumBloco(bloco); err != nil {
+			ultimoErro = err
+			// Só tenta novamente se outro nó puder ter avançado a altura; se faltam peers online, sai rápido
+			if len(votosColetados) == 0 && len(n.peers) > 0 {
+				return Bloco{}, err
+			}
 			continue
 		}
-		if err := ValidarIdentidadeAssinada(voto.Endereco, voto.ChavePublica, []byte(bloco.Hash), voto.Assinatura); err != nil {
+
+		// 5. Persiste localmente sob lock curto
+		n.mu.Lock()
+		err = n.cadeia.AdicionarBloco(bloco)
+		n.mu.Unlock()
+		if err != nil {
+			ultimoErro = err
 			continue
 		}
-		vistos[voto.Endereco] = true
-		bloco.Votos = append(bloco.Votos, voto)
+
+		// 6. Propaga bloco confirmado (com todos os votos) para os demais nós (SEM segurar n.mu)
+		n.propagarBlocoConfirmado(bloco)
+
+		return bloco, nil
 	}
 
-	// 4. Exige quórum mínimo antes de confirmar
-	if err := n.ValidarQuorumBloco(bloco); err != nil {
-		return Bloco{}, err
-	}
-
-	// 5. Persiste localmente
-	if err := n.cadeia.AdicionarBloco(bloco); err != nil {
-		return Bloco{}, err
-	}
-
-	// 6. Propaga bloco confirmado (com todos os votos) para os demais nós
-	n.propagarBlocoConfirmado(bloco)
-
-	return bloco, nil
+	return Bloco{}, ultimoErro
 }
 
 // AvaliarProposta valida um bloco proposto por outro nó e, se estiver íntegro e válido
-// na máquina de estados, retorna o voto assinado deste validador.
+// na máquina de estados, retorna o voto assinado deste validador (impedindo voto duplo na mesma altura).
 func (n *NoConsenso) AvaliarProposta(bloco Bloco) (VotoValidador, error) {
+	if err := n.verificarValidadorAutorizado(bloco.ProponenteEndereco, bloco.ProponentePubKey); err != nil {
+		return VotoValidador{}, fmt.Errorf("%w: %v", ErrPropostaRejeitada, err)
+	}
+
+	if n.autorizarTransacao != nil {
+		for _, tx := range bloco.Transacoes {
+			if err := n.autorizarTransacao(tx); err != nil {
+				return VotoValidador{}, fmt.Errorf("%w: %v", ErrPropostaRejeitada, err)
+			}
+		}
+	}
+
 	n.mu.Lock()
 	defer n.mu.Unlock()
 
-	if err := n.verificarValidadorAutorizado(bloco.ProponenteEndereco, bloco.ProponentePubKey); err != nil {
-		return VotoValidador{}, fmt.Errorf("%w: %v", ErrPropostaRejeitada, err)
+	if anteriorVoto, jaVotou := n.votosEmitidos[bloco.Indice]; jaVotou && anteriorVoto.hash != bloco.Hash {
+		// Desempate determinístico (similar ao Lamport): proponente com menor endereço vence em disputa na mesma altura
+		if bloco.ProponenteEndereco >= anteriorVoto.proponente {
+			return VotoValidador{}, fmt.Errorf("%w: validador já votou em outro bloco na altura #%d", ErrPropostaRejeitada, bloco.Indice)
+		}
 	}
 
 	ultimo := n.cadeia.UltimoBloco()
@@ -288,7 +356,12 @@ func (n *NoConsenso) AvaliarProposta(bloco Bloco) (VotoValidador, error) {
 		}
 	}
 
-	return bloco.AssinarVoto(n.validadorID, n.carteira)
+	voto, err := bloco.AssinarVoto(n.validadorID, n.carteira)
+	if err != nil {
+		return VotoValidador{}, err
+	}
+	n.votosEmitidos[bloco.Indice] = votoAltura{hash: bloco.Hash, proponente: bloco.ProponenteEndereco}
+	return voto, nil
 }
 
 // ReceberBlocoConfirmado valida estrutura, quórum de votos e máquina de estados de um bloco

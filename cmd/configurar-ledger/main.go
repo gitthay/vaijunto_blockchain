@@ -1,6 +1,7 @@
 package main
 
 import (
+	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -9,18 +10,69 @@ import (
 )
 
 func main() {
+	empresasFlag := flag.String("empresas", "empresaA,empresaB,empresaC,empresaD", "IDs das empresas do consórcio separados por vírgula")
+	atualizarArquivos := flag.Bool("atualizar", true, "Atualiza automaticamente os arquivos ledger.env e .env")
+	flag.Parse()
+
 	var emissores []string
+	var validadores []string
 	var publica string
-	for _, id := range []string{"empresaA", "empresaB", "empresaC"} {
+	var liderID string
+
+	for _, raw := range strings.Split(*empresasFlag, ",") {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
 		c, e := blockchain.CarregarOuCriarCarteiraArquivo(filepath.Join("dados", id, "validador_key.json"))
 		if e != nil {
 			panic(e)
 		}
 		emissores = append(emissores, c.Endereco)
-		if id == "empresaA" {
+		validadores = append(validadores, fmt.Sprintf("%s=%s", c.Endereco, c.ChavePublica))
+		if liderID == "" {
+			liderID = id
 			publica = c.ChavePublica
 		}
 	}
-	fmt.Printf("VJ_LEDGER_LIDER_ID=empresaA\nVJ_LEDGER_LIDER_PUBLICA=%s\nVJ_LEDGER_LIDER_URL=http://empresaA:9081\nVJ_EMISSORES=%s\n", publica, strings.Join(emissores, ","))
+
+	blocoEnv := fmt.Sprintf("VJ_LEDGER_LIDER_ID=%s\nVJ_LEDGER_LIDER_PUBLICA=%s\nVJ_LEDGER_LIDER_URL=http://%s:9081\nVJ_EMISSORES=%s\nVJ_VALIDADORES=%s\n",
+		liderID, publica, liderID, strings.Join(emissores, ","), strings.Join(validadores, ","))
+
+	if *atualizarArquivos {
+		if err := os.WriteFile("ledger.env", []byte(blocoEnv), 0644); err != nil {
+			panic(err)
+		}
+		if err := atualizarDotEnv(".env", blocoEnv); err != nil {
+			panic(err)
+		}
+	}
+
+	fmt.Print(blocoEnv)
 	_ = os.Stdout.Sync()
+}
+
+// atualizarDotEnv preserva as linhas IP_* do .env existente e substitui/adiciona as variáveis VJ_*.
+func atualizarDotEnv(caminho, blocoVJ string) error {
+	var linhasPreservadas []string
+	if dados, err := os.ReadFile(caminho); err == nil {
+		for _, linha := range strings.Split(strings.ReplaceAll(string(dados), "\r\n", "\n"), "\n") {
+			l := strings.TrimSpace(linha)
+			if l == "" || strings.HasPrefix(l, "VJ_") {
+				continue
+			}
+			linhasPreservadas = append(linhasPreservadas, linha)
+		}
+	}
+
+	var saida strings.Builder
+	for _, l := range linhasPreservadas {
+		saida.WriteString(l)
+		saida.WriteString("\n")
+	}
+	if len(linhasPreservadas) > 0 {
+		saida.WriteString("\n")
+	}
+	saida.WriteString(blocoVJ)
+	return os.WriteFile(caminho, []byte(saida.String()), 0644)
 }
