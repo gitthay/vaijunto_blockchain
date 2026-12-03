@@ -90,8 +90,17 @@ func OperarEscrowReserva(req MensagemRequisicao) MensagemResposta {
 		return respostaFalha(err.Error())
 	}
 	x, ok := CadeiaLocal.Estado().Escrow(p.ReservaID)
-	if !ok || x.Passageiro != end {
-		return respostaFalha("escrow não encontrado para este titular")
+	ehParticipante := ok && x.Passageiro == end
+	if ok && tipo == blockchain.TxCancelarReserva && !ehParticipante {
+		for _, t := range x.Trechos {
+			if t.Motorista == end {
+				ehParticipante = true
+				break
+			}
+		}
+	}
+	if !ehParticipante {
+		return respostaFalha("escrow não encontrado para este titular/participante")
 	}
 	if x.Concluido || x.Cancelado {
 		return respostaFalha("escrow já finalizado")
@@ -108,7 +117,13 @@ func OperarEscrowReserva(req MensagemRequisicao) MensagemResposta {
 	if tipo == blockchain.TxCancelarReserva {
 		// O estado terminal está no ledger. Cada participante reconcilia sua reserva local.
 		reconciliarEscrowsCancelados()
-		return respostaOK("Escrow cancelado; tokens devolvidos. Liberação dos assentos em reconciliação.", visaoSaldo(end))
+		escFinal, _ := CadeiaLocal.Estado().Escrow(p.ReservaID)
+		if escFinal.CanceladoTardio {
+			return respostaOK(fmt.Sprintf("Cancelamento tardio aplicado pela rede: %d token(s) devolvido(s), %d retido(s) aos motoristas e ocorrência registrada.",
+				escFinal.ValorDevolvido, escFinal.ValorRetido), visaoSaldo(end))
+		}
+		return respostaOK(fmt.Sprintf("Cancelamento aplicado pela rede: %d token(s) devolvido(s) integralmente. Liberação dos assentos em reconciliação.",
+			escFinal.ValorDevolvido), visaoSaldo(end))
 	}
 	return respostaOK("Viagem concluída; pagamento distribuído atomicamente.", visaoSaldo(end))
 }
