@@ -46,12 +46,13 @@ type PayloadTransferirTokens struct {
 //   - Um bloco é atômico: se qualquer transação for inválida, o bloco inteiro é
 //     rejeitado e o estado permanece intacto.
 type Estado struct {
-	mu        sync.RWMutex
-	saldos    map[string]uint64
-	nonces    map[string]uint64 // último nonce consumido por endereço
-	emissores map[string]bool
-	escrows   map[string]Escrow
-	emitido   uint64 // total de tokens emitidos (oferta total)
+	mu                      sync.RWMutex
+	saldos                  map[string]uint64
+	nonces                  map[string]uint64 // último nonce consumido por endereço
+	emissores               map[string]bool
+	escrows                 map[string]Escrow
+	ocorrenciasCancelamento []OcorrenciaCancelamento
+	emitido                 uint64 // total de tokens emitidos (oferta total)
 }
 
 // NovoEstado cria um estado vazio. Os endereços informados são os únicos
@@ -137,14 +138,15 @@ func (e *Estado) Saldos() map[string]uint64 {
 // SnapshotEstado é a visão serializável (JSON) do estado, gravada em dados/<empresa>/estado.json.
 // É um dado DERIVADO: a fonte da verdade é blockchain.json e o estado é sempre reconstruído dele no boot.
 type SnapshotEstado struct {
-	Altura       int               `json:"altura"`
-	HashTopo     string            `json:"hash_topo"`
-	RaizEstado   string            `json:"raiz_estado"`
-	TotalEmitido uint64            `json:"total_emitido"`
-	Emissores    []string          `json:"emissores"`
-	Saldos       map[string]uint64 `json:"saldos"`
-	Nonces       map[string]uint64 `json:"nonces"`
-	Escrows      map[string]Escrow `json:"escrows,omitempty"`
+	Altura                  int                      `json:"altura"`
+	HashTopo                string                   `json:"hash_topo"`
+	RaizEstado              string                   `json:"raiz_estado"`
+	TotalEmitido            uint64                   `json:"total_emitido"`
+	Emissores               []string                 `json:"emissores"`
+	Saldos                  map[string]uint64        `json:"saldos"`
+	Nonces                  map[string]uint64        `json:"nonces"`
+	Escrows                 map[string]Escrow        `json:"escrows,omitempty"`
+	OcorrenciasCancelamento []OcorrenciaCancelamento `json:"ocorrencias_cancelamento,omitempty"`
 }
 
 // Snapshot retorna uma cópia serializável do estado (altura e hash do topo são preenchidos por quem chama).
@@ -152,12 +154,13 @@ func (e *Estado) Snapshot() SnapshotEstado {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
 	snap := SnapshotEstado{
-		RaizEstado:   e.raizSemLock(),
-		Escrows:      copiarEscrows(e.escrows),
-		TotalEmitido: e.emitido,
-		Emissores:    make([]string, 0, len(e.emissores)),
-		Saldos:       make(map[string]uint64, len(e.saldos)),
-		Nonces:       make(map[string]uint64, len(e.nonces)),
+		RaizEstado:              e.raizSemLock(),
+		Escrows:                 copiarEscrows(e.escrows),
+		OcorrenciasCancelamento: append([]OcorrenciaCancelamento(nil), e.ocorrenciasCancelamento...),
+		TotalEmitido:            e.emitido,
+		Emissores:               make([]string, 0, len(e.emissores)),
+		Saldos:                  make(map[string]uint64, len(e.saldos)),
+		Nonces:                  make(map[string]uint64, len(e.nonces)),
 	}
 	for k := range e.emissores {
 		snap.Emissores = append(snap.Emissores, k)
@@ -204,6 +207,10 @@ func (e *Estado) raizSemLock() string {
 		dados, _ := json.Marshal(e.escrows)
 		buf.Write(dados)
 	}
+	if len(e.ocorrenciasCancelamento) > 0 {
+		dados, _ := json.Marshal(e.ocorrenciasCancelamento)
+		buf.Write(dados)
+	}
 	return HashSHA256Hex(buf.Bytes())
 }
 
@@ -214,11 +221,13 @@ func (e *Estado) raizSemLock() string {
 // visaoEstado é uma sobreposição (overlay) sobre o estado base: acumula as
 // mudanças de um bloco sem tocar no estado real até a confirmação (commit).
 type visaoEstado struct {
-	base    *Estado
-	saldos  map[string]uint64
-	nonces  map[string]uint64
-	emitido uint64
-	escrows map[string]Escrow
+	base                    *Estado
+	saldos                  map[string]uint64
+	nonces                  map[string]uint64
+	emitido                 uint64
+	escrows                 map[string]Escrow
+	ocorrenciasCancelamento []OcorrenciaCancelamento
+	timestampBloco          int64
 }
 
 func novaVisao(base *Estado) *visaoEstado {
@@ -322,6 +331,9 @@ func (v *visaoEstado) confirmar() {
 	for k, escrow := range v.escrows {
 		v.base.escrows[k] = escrow
 	}
+	if len(v.ocorrenciasCancelamento) > 0 {
+		v.base.ocorrenciasCancelamento = append(v.base.ocorrenciasCancelamento, v.ocorrenciasCancelamento...)
+	}
 	v.base.emitido = v.emitido
 }
 
@@ -366,6 +378,7 @@ func (e *Estado) AplicarBloco(b Bloco) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	v := novaVisao(e)
+	v.timestampBloco = b.Timestamp
 	for i, tx := range b.Transacoes {
 		if err := v.aplicar(tx); err != nil {
 			return fmt.Errorf("bloco #%d rejeitado, transação #%d (%s): %w", b.Indice, i, tx.ID, err)

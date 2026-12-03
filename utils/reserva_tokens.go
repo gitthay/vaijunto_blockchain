@@ -97,6 +97,12 @@ func cotarTrechos(it Itinerario, id string) (Itinerario, blockchain.PayloadCriar
 			return out, p, fmt.Errorf("total excedido")
 		}
 		p.ValorTotal += v
+		if !d.HorarioPartida.IsZero() {
+			tsPartida := d.HorarioPartida.Unix()
+			if p.HorarioPartida == 0 || tsPartida < p.HorarioPartida {
+				p.HorarioPartida = tsPartida
+			}
+		}
 		d.ServidorURL = srv
 		out.Trechos = append(out.Trechos, d)
 		out.PrecoTotal += d.Preco

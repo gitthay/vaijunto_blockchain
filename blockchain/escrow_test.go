@@ -155,7 +155,8 @@ func TestEscrowCancelamentoPersistente(t *testing.T) {
 	if bc.Estado().SaldoBloqueado(p.Endereco) != 60 {
 		t.Fatal("bloqueio perdido")
 	}
-	invasor, _ := NovaTransacaoCancelarEscrow(m, "R", 1, tsBase)
+	terceiro := GerarCarteiraDeterministica("invasor-terceiro")
+	invasor, _ := NovaTransacaoCancelarEscrow(terceiro, "R", 1, tsBase)
 	if err = appendTx(invasor); !errors.Is(err, ErrEscrowNaoAutorizado) {
 		t.Fatalf("invasor: %v", err)
 	}
@@ -226,10 +227,10 @@ func TestEscrowValidacaoEEstadosTerminais(t *testing.T) {
 		payload  PayloadCriarEscrow
 		esperado error
 	}{
-		{"saldo insuficiente", PayloadCriarEscrow{"R", []PagamentoTrecho{{"T", m.Endereco, 101}}, 101}, ErrSaldoInsuficiente},
-		{"trecho duplicado", PayloadCriarEscrow{"R", []PagamentoTrecho{{"T", m.Endereco, 20}, {"T", m.Endereco, 20}}, 40}, ErrPayloadInvalido},
-		{"autopagamento", PayloadCriarEscrow{"R", []PagamentoTrecho{{"T", p.Endereco, 20}}, 20}, ErrPayloadInvalido},
-		{"sem trechos", PayloadCriarEscrow{"R", nil, 20}, ErrPayloadInvalido},
+		{"saldo insuficiente", PayloadCriarEscrow{ReservaID: "R", Trechos: []PagamentoTrecho{{"T", m.Endereco, 101}}, ValorTotal: 101}, ErrSaldoInsuficiente},
+		{"trecho duplicado", PayloadCriarEscrow{ReservaID: "R", Trechos: []PagamentoTrecho{{"T", m.Endereco, 20}, {"T", m.Endereco, 20}}, ValorTotal: 40}, ErrPayloadInvalido},
+		{"autopagamento", PayloadCriarEscrow{ReservaID: "R", Trechos: []PagamentoTrecho{{"T", p.Endereco, 20}}, ValorTotal: 20}, ErrPayloadInvalido},
+		{"sem trechos", PayloadCriarEscrow{ReservaID: "R", Trechos: nil, ValorTotal: 20}, ErrPayloadInvalido},
 	}
 	for _, c := range casos {
 		t.Run(c.nome, func(t *testing.T) {
@@ -253,7 +254,7 @@ func TestEscrowValidacaoEEstadosTerminais(t *testing.T) {
 	if err = e.AplicarTransacao(inexistente); !errors.Is(err, ErrEscrowInexistente) {
 		t.Fatalf("escrow inexistente: %v", err)
 	}
-	criar, err := NovaTransacaoCriarEscrow(p, PayloadCriarEscrow{"R", []PagamentoTrecho{{"T", m.Endereco, 60}}, 60}, 1, tsBase)
+	criar, err := NovaTransacaoCriarEscrow(p, PayloadCriarEscrow{ReservaID: "R", Trechos: []PagamentoTrecho{{"T", m.Endereco, 60}}, ValorTotal: 60}, 1, tsBase)
 	if err != nil {
 		t.Fatal(err)
 	}
