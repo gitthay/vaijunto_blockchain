@@ -136,6 +136,7 @@ func IniciarConsorcio(enderecoHTTP string, listaPeers string) {
 
 		no, err := blockchain.NovoNoConsenso(blockchain.ConfigConsenso{
 			ValidadorID:            EmpresaAtualID,
+			URLPropria:             ServidorAtualURL,
 			Carteira:               CarteiraValidador,
 			Cadeia:                 CadeiaLocal,
 			Peers:                  urlsPeers,
@@ -217,12 +218,12 @@ func loopHeartbeatERecovery() {
 
 	for range ticker.C {
 		verificarPeersHeartbeat()
-		reconciliarEscrowsCancelados()
-		limparTransacoesPreparedExpiradas()
-		sincronizarReservasComPeers()
 		if NoConsensoLocal != nil {
 			_, _ = NoConsensoLocal.SincronizarComPeers()
 		}
+		reconciliarEscrowsCancelados()
+		limparTransacoesPreparedExpiradas()
+		sincronizarReservasComPeers()
 	}
 }
 
