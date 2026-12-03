@@ -110,7 +110,7 @@ func (r *RedeLedger) enviar(tx Transacao) (ResultadoTransferencia, error) {
 	if err := tx.ValidarAssinatura(); err != nil {
 		return ResultadoTransferencia{}, err
 	}
-	if tx.Tipo != TxTransferirTokens && tx.Tipo != TxEmitirTokens && tx.Tipo != TxCriarEscrow && tx.Tipo != TxConcluirViagem && tx.Tipo != TxCancelarReserva {
+	if tx.Tipo != TxTransferirTokens && tx.Tipo != TxEmitirTokens && tx.Tipo != TxCriarEscrow && tx.Tipo != TxConcluirViagem && tx.Tipo != TxCancelarReserva && tx.Tipo != TxAvaliar && tx.Tipo != TxRegistrarAusencia && tx.Tipo != TxDenunciar {
 		return ResultadoTransferencia{}, fmt.Errorf("tipo não suportado")
 	}
 	existe := false
