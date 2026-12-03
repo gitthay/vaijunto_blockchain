@@ -52,6 +52,9 @@ type Estado struct {
 	emissores               map[string]bool
 	escrows                 map[string]Escrow
 	ocorrenciasCancelamento []OcorrenciaCancelamento
+	avaliacoes              []RegistroAvaliacao
+	ausencias               []RegistroAusencia
+	denuncias               []RegistroDenuncia
 	emitido                 uint64 // total de tokens emitidos (oferta total)
 }
 
@@ -147,6 +150,9 @@ type SnapshotEstado struct {
 	Nonces                  map[string]uint64        `json:"nonces"`
 	Escrows                 map[string]Escrow        `json:"escrows,omitempty"`
 	OcorrenciasCancelamento []OcorrenciaCancelamento `json:"ocorrencias_cancelamento,omitempty"`
+	Avaliacoes              []RegistroAvaliacao      `json:"avaliacoes,omitempty"`
+	Ausencias               []RegistroAusencia       `json:"ausencias,omitempty"`
+	Denuncias               []RegistroDenuncia       `json:"denuncias,omitempty"`
 }
 
 // Snapshot retorna uma cópia serializável do estado (altura e hash do topo são preenchidos por quem chama).
@@ -157,6 +163,9 @@ func (e *Estado) Snapshot() SnapshotEstado {
 		RaizEstado:              e.raizSemLock(),
 		Escrows:                 copiarEscrows(e.escrows),
 		OcorrenciasCancelamento: append([]OcorrenciaCancelamento(nil), e.ocorrenciasCancelamento...),
+		Avaliacoes:              append([]RegistroAvaliacao(nil), e.avaliacoes...),
+		Ausencias:               append([]RegistroAusencia(nil), e.ausencias...),
+		Denuncias:               append([]RegistroDenuncia(nil), e.denuncias...),
 		TotalEmitido:            e.emitido,
 		Emissores:               make([]string, 0, len(e.emissores)),
 		Saldos:                  make(map[string]uint64, len(e.saldos)),
@@ -211,6 +220,18 @@ func (e *Estado) raizSemLock() string {
 		dados, _ := json.Marshal(e.ocorrenciasCancelamento)
 		buf.Write(dados)
 	}
+	if len(e.avaliacoes) > 0 {
+		dados, _ := json.Marshal(e.avaliacoes)
+		buf.Write(dados)
+	}
+	if len(e.ausencias) > 0 {
+		dados, _ := json.Marshal(e.ausencias)
+		buf.Write(dados)
+	}
+	if len(e.denuncias) > 0 {
+		dados, _ := json.Marshal(e.denuncias)
+		buf.Write(dados)
+	}
 	return HashSHA256Hex(buf.Bytes())
 }
 
@@ -227,6 +248,9 @@ type visaoEstado struct {
 	emitido                 uint64
 	escrows                 map[string]Escrow
 	ocorrenciasCancelamento []OcorrenciaCancelamento
+	avaliacoes              []RegistroAvaliacao
+	ausencias               []RegistroAusencia
+	denuncias               []RegistroDenuncia
 	timestampBloco          int64
 }
 
@@ -313,6 +337,10 @@ func (v *visaoEstado) aplicar(tx Transacao) error {
 		if err := v.aplicarEscrow(tx); err != nil {
 			return err
 		}
+	case TxAvaliar, TxRegistrarAusencia, TxDenunciar:
+		if err := v.aplicarReputacao(tx); err != nil {
+			return err
+		}
 	default:
 		return fmt.Errorf("%w: %s", ErrTipoNaoSuportado, tx.Tipo)
 	}
@@ -333,6 +361,15 @@ func (v *visaoEstado) confirmar() {
 	}
 	if len(v.ocorrenciasCancelamento) > 0 {
 		v.base.ocorrenciasCancelamento = append(v.base.ocorrenciasCancelamento, v.ocorrenciasCancelamento...)
+	}
+	if len(v.avaliacoes) > 0 {
+		v.base.avaliacoes = append(v.base.avaliacoes, v.avaliacoes...)
+	}
+	if len(v.ausencias) > 0 {
+		v.base.ausencias = append(v.base.ausencias, v.ausencias...)
+	}
+	if len(v.denuncias) > 0 {
+		v.base.denuncias = append(v.base.denuncias, v.denuncias...)
 	}
 	v.base.emitido = v.emitido
 }
