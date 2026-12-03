@@ -278,6 +278,10 @@ func processarRequisicaoNaFila(req utils.MensagemRequisicao) ResultadoRequisicao
 		if resposta, tratada := utils.TratarAcaoTokens(req); tratada {
 			return ResultadoRequisicao{Resposta: resposta}
 		}
+		// Ações de reputação pública (avaliação, ausência, denúncia) e auditoria independente
+		if resposta, tratada := utils.TratarAcaoReputacaoEAuditoria(req); tratada {
+			return ResultadoRequisicao{Resposta: resposta}
+		}
 		return ResultadoRequisicao{
 			Resposta: utils.MensagemResposta{Sucesso: false, Mensagem: "Ação desconhecida."},
 		}

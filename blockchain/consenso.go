@@ -434,6 +434,8 @@ func (n *NoConsenso) RegistrarRotasHTTP(mux *http.ServeMux) {
 	mux.HandleFunc("/api/blockchain/confirmar", n.handlerConfirmar)
 	mux.HandleFunc("/api/blockchain/cadeia", n.handlerCadeia)
 	mux.HandleFunc("/api/blockchain/estado", n.handlerEstado)
+	mux.HandleFunc("/api/blockchain/auditoria/usuario", n.handlerAuditoriaUsuario)
+	mux.HandleFunc("/api/blockchain/auditoria/itinerario", n.handlerAuditoriaItinerario)
 }
 
 func (n *NoConsenso) handlerIdentidade(w http.ResponseWriter, r *http.Request) {
@@ -500,6 +502,40 @@ func (n *NoConsenso) handlerEstado(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(snap)
+}
+
+func (n *NoConsenso) handlerAuditoriaUsuario(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "método não permitido", http.StatusMethodNotAllowed)
+		return
+	}
+	endereco := strings.TrimSpace(r.URL.Query().Get("endereco"))
+	aud, err := n.cadeia.AuditarUsuario(endereco)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(aud)
+}
+
+func (n *NoConsenso) handlerAuditoriaItinerario(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "método não permitido", http.StatusMethodNotAllowed)
+		return
+	}
+	reservaID := strings.TrimSpace(r.URL.Query().Get("reserva_id"))
+	aud, err := n.cadeia.AuditarItinerario(reservaID)
+	if err != nil {
+		status := http.StatusBadRequest
+		if errors.Is(err, ErrEscrowInexistente) {
+			status = http.StatusNotFound
+		}
+		http.Error(w, err.Error(), status)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(aud)
 }
 
 func (n *NoConsenso) coletarVotosPeers(bloco Bloco) []VotoValidador {
