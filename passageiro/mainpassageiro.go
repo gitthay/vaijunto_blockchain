@@ -238,6 +238,8 @@ func main() {
 		fmt.Println("3. Cancelar Reserva")
 		fmt.Println("4. Carteira de Tokens")
 		fmt.Println("5. Concluir viagem")
+		fmt.Println("6. Reputação (Avaliar / Ausência / Denunciar)")
+		fmt.Println("7. Auditoria Independente (Usuário / Itinerário)")
 		fmt.Println("0. Sair")
 		fmt.Println("------------------------------------------")
 
@@ -443,6 +445,14 @@ func main() {
 
 		case "4":
 			utils.MenuTokens(email, carteira, func(r utils.MensagemRequisicao) (utils.MensagemResposta, bool) {
+				return enviarRequisicaoTCP(&conexao, *serverAddr, email, senha, r, buf)
+			}, lerTexto)
+		case "6":
+			utils.MenuReputacao(email, carteira, func(r utils.MensagemRequisicao) (utils.MensagemResposta, bool) {
+				return enviarRequisicaoTCP(&conexao, *serverAddr, email, senha, r, buf)
+			}, lerTexto)
+		case "7":
+			utils.MenuAuditoria(email, carteira, func(r utils.MensagemRequisicao) (utils.MensagemResposta, bool) {
 				return enviarRequisicaoTCP(&conexao, *serverAddr, email, senha, r, buf)
 			}, lerTexto)
 		case "0":
