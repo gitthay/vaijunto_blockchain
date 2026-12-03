@@ -22,20 +22,26 @@ type PagamentoTrecho struct {
 	Valor     uint64 `json:"valor"`
 }
 type PayloadCriarEscrow struct {
-	ReservaID  string            `json:"reserva_id"`
-	Trechos    []PagamentoTrecho `json:"trechos"`
-	ValorTotal uint64            `json:"valor_total"`
+	ReservaID      string            `json:"reserva_id"`
+	Trechos        []PagamentoTrecho `json:"trechos"`
+	ValorTotal     uint64            `json:"valor_total"`
+	HorarioPartida int64             `json:"horario_partida,omitempty"` // Unix timestamp do primeiro trecho (usado pela rede nas regras de cancelamento)
 }
 type PayloadConcluirViagem struct {
 	ReservaID string `json:"reserva_id"`
 }
 type Escrow struct {
-	ReservaID  string            `json:"reserva_id"`
-	Passageiro string            `json:"passageiro"`
-	Trechos    []PagamentoTrecho `json:"trechos"`
-	ValorTotal uint64            `json:"valor_total"`
-	Concluido  bool              `json:"concluido"`
-	Cancelado  bool              `json:"cancelado,omitempty"`
+	ReservaID       string            `json:"reserva_id"`
+	Passageiro      string            `json:"passageiro"`
+	Trechos         []PagamentoTrecho `json:"trechos"`
+	ValorTotal      uint64            `json:"valor_total"`
+	HorarioPartida  int64             `json:"horario_partida,omitempty"`
+	Concluido       bool              `json:"concluido"`
+	Cancelado       bool              `json:"cancelado,omitempty"`
+	CanceladoTardio bool              `json:"cancelado_tardio,omitempty"`
+	CanceladoPor    string            `json:"cancelado_por,omitempty"`
+	ValorDevolvido  uint64            `json:"valor_devolvido,omitempty"`
+	ValorRetido     uint64            `json:"valor_retido,omitempty"`
 }
 
 func copiarEscrow(e Escrow) Escrow {
@@ -110,7 +116,13 @@ func (v *visaoEstado) aplicarEscrow(tx Transacao) error {
 			return ErrSaldoInsuficiente
 		}
 		v.saldos[tx.Remetente] = saldo - total
-		v.escrows[p.ReservaID] = Escrow{ReservaID: p.ReservaID, Passageiro: tx.Remetente, Trechos: p.Trechos, ValorTotal: total}
+		v.escrows[p.ReservaID] = Escrow{
+			ReservaID:      p.ReservaID,
+			Passageiro:     tx.Remetente,
+			Trechos:        p.Trechos,
+			ValorTotal:     total,
+			HorarioPartida: p.HorarioPartida,
+		}
 	case TxConcluirViagem, TxCancelarReserva:
 		var p PayloadConcluirViagem
 		if err := decodificarPayload(tx.Payload, &p); err != nil {
@@ -123,9 +135,6 @@ func (v *visaoEstado) aplicarEscrow(tx Transacao) error {
 		if !ok {
 			return ErrEscrowInexistente
 		}
-		if x.Passageiro != tx.Remetente {
-			return ErrEscrowNaoAutorizado
-		}
 		if x.Concluido {
 			return ErrEscrowConcluido
 		}
@@ -133,14 +142,15 @@ func (v *visaoEstado) aplicarEscrow(tx Transacao) error {
 			return ErrEscrowCancelado
 		}
 		if tx.Tipo == TxCancelarReserva {
-			saldo := v.saldo(x.Passageiro)
-			if math.MaxUint64-saldo < x.ValorTotal {
-				return ErrOverflowSaldo
+			// Regras de cancelamento executadas pela própria rede usando o timestamp consensual
+			tsRef := v.timestampBloco
+			if tsRef == 0 {
+				tsRef = tx.Timestamp
 			}
-			v.saldos[x.Passageiro] = saldo + x.ValorTotal
-			x.Cancelado = true
-			v.escrows[p.ReservaID] = x
-			return nil
+			return v.aplicarCancelamentoRede(x, tx.Remetente, tsRef)
+		}
+		if x.Passageiro != tx.Remetente {
+			return ErrEscrowNaoAutorizado
 		}
 		// Acumula pagamentos repetidos ao mesmo motorista antes de modificar a visão.
 		novos := map[string]uint64{}

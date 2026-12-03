@@ -56,7 +56,7 @@ func TestCicloReservaTokensLocal(t *testing.T) {
 		raw, _ := json.Marshal(tx)
 		return OperarEscrowReserva(MensagemRequisicao{Acao: acao, Usuario: "p@x.com", Payload: raw})
 	}
-	futura := reservar("F", time.Now().Add(time.Hour))
+	futura := reservar("F", time.Now().Add(48*time.Hour))
 	tx, _ := blockchain.NovaTransacaoConcluirViagem(p, futura.ID, 2, time.Now().Unix())
 	if operar(AcaoConcluirViagem, tx).Sucesso {
 		t.Fatal("pagamento antecipado")
