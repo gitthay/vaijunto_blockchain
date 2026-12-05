@@ -5,9 +5,9 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
-	"log"
 	"net"
 	"os"
+	"os/exec"
 	"strconv"
 	"strings"
 	"time"
@@ -16,6 +16,33 @@ import (
 )
 
 var leitor = bufio.NewReader(os.Stdin)
+
+// limparTela limpa a área visível do terminal e reposiciona o cursor.
+func limparTela() {
+	cmd := exec.Command("clear")
+	cmd.Stdout = os.Stdout
+	if cmd.Run() != nil {
+		fmt.Print("\033[H\033[2J")
+	}
+	// Limpa também o histórico visível em terminais compatíveis.
+	fmt.Print("\033[3J\033[H")
+}
+
+// aguardarEnter mantém o resultado visível antes de retornar ao menu.
+func aguardarEnter() {
+	fmt.Print("\n" + utils.CinzaClaro + "Pressione Enter para continuar..." + utils.Reset)
+	_, _ = leitor.ReadString('\n')
+}
+
+func exibirResposta(resp utils.MensagemResposta) {
+	if resp.Sucesso {
+		utils.MensagemSucesso(resp.Mensagem)
+	} else if strings.Contains(resp.Mensagem, "ATENÇÃO") {
+		utils.MensagemAviso(resp.Mensagem)
+	} else {
+		utils.MensagemErro(resp.Mensagem)
+	}
+}
 
 func lerTexto(rotulo string) string {
 	fmt.Print(rotulo)
@@ -43,11 +70,11 @@ func enviarRequisicaoTCP(conexao *net.Conn, serverAddr, email, senha string, req
 		*conexao = nil
 	}
 
-	fmt.Printf("\n[ALERTA DE REDE]: A conexão com o servidor (%s) foi perdida! Tentando reconectar...\n", serverAddr)
+	utils.MensagemAviso(fmt.Sprintf("A conexão com o servidor (%s) foi perdida! Tentando reconectar...", serverAddr))
 
 	novaConn, errDial := net.DialTimeout("tcp", serverAddr, 2*time.Second)
 	if errDial != nil {
-		fmt.Printf("[SERVIDOR OFFLINE]: O servidor (%s) caiu e continua fora do ar no momento. Aguarde ele voltar e tente novamente.\n", serverAddr)
+		utils.MensagemErro(fmt.Sprintf("O servidor (%s) caiu e continua fora do ar no momento. Aguarde ele voltar e tente novamente.", serverAddr))
 		return utils.MensagemResposta{}, false
 	}
 
@@ -66,36 +93,36 @@ func enviarRequisicaoTCP(conexao *net.Conn, serverAddr, email, senha string, req
 	reqAuthBytes, _ := json.Marshal(reqAuth)
 	if _, err := novaConn.Write(reqAuthBytes); err != nil {
 		_ = novaConn.Close()
-		fmt.Printf("[SERVIDOR OFFLINE]: Falha ao restabelecer sessão com o servidor (%s).\n", serverAddr)
+		utils.MensagemErro(fmt.Sprintf("Falha ao restabelecer sessão com o servidor (%s).", serverAddr))
 		return utils.MensagemResposta{}, false
 	}
 	var respAuthReconexao utils.MensagemResposta
 	if errAuth := json.NewDecoder(novaConn).Decode(&respAuthReconexao); errAuth != nil {
 		_ = novaConn.Close()
-		fmt.Printf("[SERVIDOR OFFLINE]: O servidor (%s) não respondeu à reconexão.\n", serverAddr)
+		utils.MensagemErro(fmt.Sprintf("O servidor (%s) não respondeu à reconexão.", serverAddr))
 		return utils.MensagemResposta{}, false
 	}
 
 	if !respAuthReconexao.Sucesso {
 		_ = novaConn.Close()
-		fmt.Println("[ERRO]:", respAuthReconexao.Mensagem)
+		utils.MensagemErro(respAuthReconexao.Mensagem)
 		return utils.MensagemResposta{}, false
 	}
 	// Reenvia a requisição original após reconectar com sucesso
 	if _, err := novaConn.Write(reqBytes); err != nil {
 		_ = novaConn.Close()
-		fmt.Printf("[SERVIDOR OFFLINE]: Perda de conexão ao reenviar requisição para (%s).\n", serverAddr)
+		utils.MensagemErro(fmt.Sprintf("Perda de conexão ao reenviar requisição para (%s).", serverAddr))
 		return utils.MensagemResposta{}, false
 	}
 	var resp utils.MensagemResposta
 	if err := json.NewDecoder(novaConn).Decode(&resp); err != nil {
 		_ = novaConn.Close()
-		fmt.Printf("[SERVIDOR OFFLINE]: Sem resposta do servidor (%s).\n", serverAddr)
+		utils.MensagemErro(fmt.Sprintf("Sem resposta do servidor (%s).", serverAddr))
 		return utils.MensagemResposta{}, false
 	}
 
 	*conexao = novaConn
-	fmt.Printf("[RECONECTADO]: Conexão restabelecida automaticamente com o servidor (%s)!\n", serverAddr)
+	utils.MensagemSucesso(fmt.Sprintf("Conexão restabelecida automaticamente com o servidor (%s)!", serverAddr))
 
 	return resp, true
 }
@@ -126,6 +153,27 @@ func buscarPassageirosDaCarona(conexao *net.Conn, serverAddr, email, senha, caro
 	return passageiros, true
 }
 
+func exibirCaronas(titulo string, caronas []utils.Carona) {
+	utils.ExibirCabecalho(titulo)
+	if len(caronas) == 0 {
+		utils.MensagemAviso("Nenhuma carona encontrada.")
+		return
+	}
+	larguras := []int{6, 22, 22, 12, 13, 12, 7}
+	for i, c := range caronas {
+		fmt.Printf("\n[%d] ID: %s | Assentos totais: %d\n", i+1, c.ID, c.AssentosTot)
+		utils.TabelaCabecalho([]string{"Trecho", "Origem", "Destino", "Data", "Horário", "Preço", "Livres"}, larguras)
+		for idx, t := range c.Trechos {
+			livres := "-"
+			if c.Ativa {
+				livres = strconv.Itoa(t.AssentosLivre)
+			}
+			utils.TabelaLinha([]string{strconv.Itoa(idx + 1), t.Origem, t.Destino, t.DataPartida.String(), t.HorarioPartida.Format("15:04") + " - " + t.HorarioChegada.Format("15:04"), fmt.Sprintf("T$ %.2f", t.Preco), livres}, larguras)
+		}
+		utils.TabelaRodape(larguras)
+	}
+}
+
 func main() {
 	// Flag para aceitar IP dinâmico na execução do terminal
 	serverAddr := flag.String("server", "localhost:8080", "Endereço do servidor TCP (ex: 192.168.1.15:8080)")
@@ -134,7 +182,8 @@ func main() {
 	// Conecta ao endereço configurado
 	conexao, err := net.Dial("tcp", *serverAddr)
 	if err != nil {
-		log.Fatalln("Erro ao conectar ao servidor:", err)
+		utils.MensagemErro(fmt.Sprintf("Erro ao conectar ao servidor: %v", err))
+		return
 	}
 	defer func() {
 		if conexao != nil {
@@ -144,15 +193,15 @@ func main() {
 
 	buf := make([]byte, 16384)
 
-	fmt.Println("==========================================")
-	fmt.Println("        VAIJUNTO - MOTORISTA              ")
-	fmt.Println("==========================================")
-
 	// AUTENTICAÇÃO
 	var email, senha string
 	var carteira *utils.Carteira
 	for {
-		fmt.Println("\n1. Entrar\n2. Criar conta\n0. Sair")
+		limparTela()
+		utils.ExibirCabecalho("VAIJUNTO - MOTORISTA")
+		utils.ExibirCabecalho("Acesso")
+		fmt.Println("1. Entrar\n2. Criar conta\n0. Sair")
+		utils.LinhaDivisoria()
 		opcao := lerTexto("Escolha: ")
 		if opcao == "0" {
 			return
@@ -163,14 +212,16 @@ func main() {
 		email = lerTexto("Digite seu Email: ")
 		senha = lerTexto("Digite sua Senha: ")
 		if email == "" || senha == "" {
-			fmt.Println("Informe e-mail e senha.")
+			utils.MensagemAviso("Informe e-mail e senha.")
+			aguardarEnter()
 			continue
 		}
 		acao := utils.AcaoAutenticar
 		var errCarteira error
 		if opcao == "2" {
 			if senha != lerTexto("Confirme sua Senha: ") {
-				fmt.Println("Senhas diferentes.")
+				utils.MensagemAviso("Senhas diferentes.")
+				aguardarEnter()
 				continue
 			}
 			acao = utils.AcaoCadastrar
@@ -179,28 +230,39 @@ func main() {
 			carteira, errCarteira = utils.CarregarCarteiraExistente(email)
 		}
 		if errCarteira != nil {
-			fmt.Printf("[ERRO] Carteira local indisponível: %v. No login, restaure a carteira original; nenhuma chave será criada.\n", errCarteira)
+			utils.MensagemErro(fmt.Sprintf("Carteira local indisponível: %v. No login, restaure a carteira original; nenhuma chave será criada.", errCarteira))
+			aguardarEnter()
 			continue
 		}
 		payload, _ := json.Marshal(map[string]interface{}{"email": email, "senha": senha, "chave_publica": carteira.ChavePublica, "tipo": utils.TipoMotorista})
 		if err := json.NewEncoder(conexao).Encode(utils.MensagemRequisicao{Acao: acao, Usuario: email, Payload: payload}); err != nil {
-			log.Fatal(err)
+			utils.MensagemErro(err.Error())
+			return
 		}
 		var resp utils.MensagemResposta
 		if err := json.NewDecoder(conexao).Decode(&resp); err != nil {
-			log.Fatal(err)
+			utils.MensagemErro(err.Error())
+			return
 		}
 		if !resp.Sucesso {
-			fmt.Println("[ERRO]:", resp.Mensagem)
+			utils.MensagemErro(resp.Mensagem)
+			aguardarEnter()
 			continue
 		}
-		fmt.Println("[SUCESSO]:", resp.Mensagem)
+		utils.MensagemSucesso(resp.Mensagem)
+		aguardarEnter()
 		break
 	}
 
 	//MENU PRINCIPAL
+	primeiraExibicao := true
 	for {
-		fmt.Println("\n------------------------------------------")
+		if !primeiraExibicao {
+			aguardarEnter()
+		}
+		primeiraExibicao = false
+		limparTela()
+		utils.ExibirCabecalho("Menu principal")
 		fmt.Println("1. Publicar Nova Carona")
 		fmt.Println("2. Listar Minhas Caronas")
 		fmt.Println("3. Consultar Passageiros de uma Carona")
@@ -209,13 +271,15 @@ func main() {
 		fmt.Println("6. Reputação (Avaliar / Ausência / Denunciar)")
 		fmt.Println("7. Auditoria Independente (Usuário / Itinerário)")
 		fmt.Println("0. Sair")
-		fmt.Println("------------------------------------------")
+		utils.LinhaDivisoria()
 
 		opcao := lerTexto("Escolha uma opção: ")
 
+		limparTela()
 		switch opcao {
 		case "1":
-			fmt.Println("\n--- PUBLICAR CARONA (Digite 0 em qualquer campo para voltar) ---")
+			utils.ExibirCabecalho("Publicar carona")
+			utils.MensagemAviso("Digite 0 em qualquer campo para voltar.")
 
 			// Leitura e validação da quantidade de assentos
 			var assentos int
@@ -228,7 +292,7 @@ func main() {
 				}
 				val, err := strconv.Atoi(assentosStr)
 				if err != nil || val <= 0 {
-					fmt.Println("[ERRO]: Quantidade de assentos inválida. Tente novamente.")
+					utils.MensagemErro("Quantidade de assentos inválida. Tente novamente.")
 					continue
 				}
 				assentos = val
@@ -249,14 +313,14 @@ func main() {
 				}
 				partesData := strings.Split(dataStr, "/")
 				if len(partesData) != 3 {
-					fmt.Println("[ERRO]: Formato inválido. Use DD/MM/AAAA (ex: 15/10/2026). Tente novamente.")
+					utils.MensagemErro("Formato inválido. Use DD/MM/AAAA (ex: 15/10/2026). Tente novamente.")
 					continue
 				}
 				d, errDia := strconv.Atoi(partesData[0])
 				m, errMes := strconv.Atoi(partesData[1])
 				a, errAno := strconv.Atoi(partesData[2])
 				if errDia != nil || errMes != nil || errAno != nil || d < 1 || d > 31 || m < 1 || m > 12 || a < 2024 {
-					fmt.Println("[ERRO]: Data inválida ou valores incorretos. Tente novamente.")
+					utils.MensagemErro("Data inválida ou valores incorretos. Tente novamente.")
 					continue
 				}
 				dia, mes, ano = d, m, a
@@ -273,7 +337,7 @@ func main() {
 
 			for {
 				numeroTrecho := len(trechos) + 1
-				fmt.Printf("\n--- Trecho %d ---\n", numeroTrecho)
+				utils.ExibirCabecalho(fmt.Sprintf("Trecho %d", numeroTrecho))
 
 				// Origem
 				var origem string
@@ -285,7 +349,7 @@ func main() {
 							break
 						}
 						if strings.TrimSpace(origem) == "" {
-							fmt.Println("[ERRO]: Origem não pode ser vazia. Tente novamente.")
+							utils.MensagemErro("Origem não pode ser vazia. Tente novamente.")
 							continue
 						}
 						break
@@ -307,11 +371,11 @@ func main() {
 						break
 					}
 					if strings.TrimSpace(destino) == "" {
-						fmt.Println("[ERRO]: Destino não pode ser vazio. Tente novamente.")
+						utils.MensagemErro("Destino não pode ser vazio. Tente novamente.")
 						continue
 					}
 					if strings.EqualFold(origem, destino) {
-						fmt.Println("[ERRO]: A cidade de destino não pode ser igual à de origem. Tente novamente.")
+						utils.MensagemErro("A cidade de destino não pode ser igual à de origem. Tente novamente.")
 						continue
 					}
 					break
@@ -332,7 +396,7 @@ func main() {
 
 						parsedHora, err := time.Parse("15:04", horaPartidaStr)
 						if err != nil {
-							fmt.Println("[ERRO]: Formato de horário inválido. Use HH:MM (ex: 08:30). Tente novamente.")
+							utils.MensagemErro("Formato de horário inválido. Use HH:MM (ex: 08:30). Tente novamente.")
 							continue
 						}
 
@@ -359,15 +423,15 @@ func main() {
 
 					parsedHora, err := time.Parse("15:04", horaChegadaStr)
 					if err != nil {
-						fmt.Println("[ERRO]: Formato de horário inválido. Use HH:MM (ex: 10:00). Tente novamente.")
+						utils.MensagemErro("Formato de horário inválido. Use HH:MM (ex: 10:00). Tente novamente.")
 						continue
 					}
 
 					horarioChegada = time.Date(ano, time.Month(mes), dia, parsedHora.Hour(), parsedHora.Minute(), 0, 0, time.Local)
 
 					if !horarioChegada.After(horarioPartida) {
-						fmt.Printf("[ERRO]: Equívoco no horário! A chegada (%s) deve ser após a partida (%s). Tente novamente.\n",
-							horarioChegada.Format("15:04"), horarioPartida.Format("15:04"))
+						utils.MensagemErro(fmt.Sprintf("Equívoco no horário! A chegada (%s) deve ser após a partida (%s). Tente novamente.",
+							horarioChegada.Format("15:04"), horarioPartida.Format("15:04")))
 						continue
 					}
 					break
@@ -387,7 +451,7 @@ func main() {
 
 					p, err := strconv.ParseFloat(strings.ReplaceAll(precoStr, ",", "."), 64)
 					if err != nil || p <= 0 || p >= 1<<53 || p != float64(uint64(p)) {
-						fmt.Println("[ERRO]: Preço inválido. Digite uma quantidade inteira positiva de tokens. Tente novamente.")
+						utils.MensagemErro("Preço inválido. Digite uma quantidade inteira positiva de tokens. Tente novamente.")
 						continue
 					}
 					preco = p
@@ -418,7 +482,7 @@ func main() {
 			}
 
 			if cancelarCadastro || len(trechos) == 0 {
-				fmt.Println("\nPublicação cancelada.")
+				utils.MensagemAviso("Publicação cancelada.")
 				continue
 			}
 
@@ -436,19 +500,17 @@ func main() {
 			if !ok {
 				continue
 			}
-			fmt.Println("\n>", resp.Mensagem)
+			exibirResposta(resp)
 
 		case "2":
 			caronas, ok := buscarCaronas(&conexao, *serverAddr, email, senha, buf)
 			if !ok {
 				continue
 			}
-			fmt.Println("\n==========================================")
-			fmt.Println("           MINHAS CARONAS                 ")
-			fmt.Println("==========================================")
+			utils.ExibirCabecalho("MINHAS CARONAS")
 
 			if len(caronas) == 0 {
-				fmt.Println("Nenhuma carona encontrada.")
+				utils.MensagemAviso("Nenhuma carona encontrada.")
 				continue
 			}
 
@@ -463,51 +525,18 @@ func main() {
 				}
 			}
 
-			// Print de Caronas Ativas
-			fmt.Println("\n>>> CARONAS ATIVAS <<<")
-			if len(ativas) == 0 {
-				fmt.Println("Nenhuma carona ativa no momento.")
-			} else {
-				for i, c := range ativas {
-					fmt.Printf("\n[%d] ID: %s | Assentos Totais: %d\n", i+1, c.ID, c.AssentosTot)
-					fmt.Println("  Trechos:")
-					for idx, t := range c.Trechos {
-						fmt.Printf("    Trecho %d: %s -> %s | Data: %s | Horário: %s às %s | Preço: T$ %.2f | Assentos Livres: %d\n",
-							idx+1, t.Origem, t.Destino, t.DataPartida.String(),
-							t.HorarioPartida.Format("15:04"), t.HorarioChegada.Format("15:04"),
-							t.Preco, t.AssentosLivre)
-					}
-				}
-			}
-
-			// Print de Caronas Não Ativas / Canceladas
-			fmt.Println("\n>>> CARONAS NÃO ATIVAS (CANCELADAS) <<<")
-			if len(naoAtivas) == 0 {
-				fmt.Println("Nenhuma carona cancelada.")
-			} else {
-				for i, c := range naoAtivas {
-					fmt.Printf("\n[%d] ID: %s | Assentos Totais: %d\n", i+1, c.ID, c.AssentosTot)
-					fmt.Println("  Trechos:")
-					for idx, t := range c.Trechos {
-						fmt.Printf("    Trecho %d: %s -> %s | Data: %s | Horário: %s às %s | Preço: T$ %.2f\n",
-							idx+1, t.Origem, t.Destino, t.DataPartida.String(),
-							t.HorarioPartida.Format("15:04"), t.HorarioChegada.Format("15:04"),
-							t.Preco)
-					}
-				}
-			}
+			exibirCaronas("Caronas ativas", ativas)
+			exibirCaronas("Caronas canceladas", naoAtivas)
 
 		case "3":
 			caronas, ok := buscarCaronas(&conexao, *serverAddr, email, senha, buf)
 			if !ok {
 				continue
 			}
-			fmt.Println("\n==========================================")
-			fmt.Println("    CONSULTAR PASSAGEIROS DA CARONA       ")
-			fmt.Println("==========================================")
+			utils.ExibirCabecalho("CONSULTAR PASSAGEIROS DA CARONA")
 
 			if len(caronas) == 0 {
-				fmt.Println("Nenhuma carona encontrada.")
+				utils.MensagemAviso("Nenhuma carona encontrada.")
 				continue
 			}
 
@@ -534,13 +563,16 @@ func main() {
 				continue
 			}
 
-			fmt.Printf("\n--- Passageiros da Carona %s ---\n", caronaEscolhida.ID)
+			utils.ExibirCabecalho(fmt.Sprintf("Passageiros da carona %s", caronaEscolhida.ID))
 			if len(passageiros) == 0 {
-				fmt.Println("Nenhum passageiro reservou esta carona ainda.")
+				utils.MensagemAviso("Nenhum passageiro reservou esta carona ainda.")
 			} else {
-				for _, p := range passageiros {
-					fmt.Printf("- %s\n", p)
+				larguras := []int{5, 48}
+				utils.TabelaCabecalho([]string{"Nº", "Passageiro"}, larguras)
+				for i, p := range passageiros {
+					utils.TabelaLinha([]string{strconv.Itoa(i + 1), p}, larguras)
 				}
+				utils.TabelaRodape(larguras)
 			}
 
 		case "4":
@@ -548,12 +580,10 @@ func main() {
 			if !ok {
 				continue
 			}
-			fmt.Println("\n==========================================")
-			fmt.Println("           CANCELAR CARONA                ")
-			fmt.Println("==========================================")
+			utils.ExibirCabecalho("CANCELAR CARONA")
 
 			if len(caronas) == 0 {
-				fmt.Println("Nenhuma carona encontrada.")
+				utils.MensagemAviso("Nenhuma carona encontrada.")
 				continue
 			}
 
@@ -566,7 +596,7 @@ func main() {
 			}
 
 			if len(ativasParaCancelar) == 0 {
-				fmt.Println("Não há caronas ativas disponíveis para cancelamento.")
+				utils.MensagemAviso("Não há caronas ativas disponíveis para cancelamento.")
 				continue
 			}
 
@@ -617,7 +647,7 @@ func main() {
 				continue
 			}
 
-			fmt.Println("\n>", resp.Mensagem)
+			exibirResposta(resp)
 
 			if !resp.Sucesso && strings.Contains(resp.Mensagem, "ATENÇÃO") {
 				confirmar := lerTexto("Deseja realmente cancelar? (s/n ou 0 para voltar): ")
@@ -628,7 +658,7 @@ func main() {
 					if !ok {
 						continue
 					}
-					fmt.Println("\n>", resp.Mensagem)
+					exibirResposta(resp)
 				}
 			}
 
@@ -645,8 +675,10 @@ func main() {
 				return enviarRequisicaoTCP(&conexao, *serverAddr, email, senha, r, buf)
 			}, lerTexto)
 		case "0":
-			fmt.Println("Saindo...")
+			utils.MensagemAviso("Saindo...")
 			return
+		default:
+			utils.MensagemAviso("Opção inválida.")
 		}
 	}
 }

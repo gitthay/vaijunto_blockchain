@@ -5,9 +5,9 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
-	"log"
 	"net"
 	"os"
+	"os/exec"
 	"strconv"
 	"strings"
 	"time"
@@ -17,6 +17,24 @@ import (
 )
 
 var leitor = bufio.NewReader(os.Stdin)
+
+// limparTela limpa o terminal e o histórico em terminais compatíveis.
+func limparTela() {
+	cmd := exec.Command("clear")
+	cmd.Stdout = os.Stdout
+	if cmd.Run() != nil {
+		fmt.Print("\033[H\033[2J")
+	}
+	// Limpa também o histórico visível em terminais compatíveis.
+	fmt.Print("\033[3J\033[H")
+}
+
+// aguardarEnter mantém os resultados visíveis antes de voltar ao menu.
+func aguardarEnter() bool {
+	fmt.Print("\n" + utils.CinzaClaro + "Pressione Enter para continuar..." + utils.Reset)
+	_, err := leitor.ReadString('\n')
+	return err == nil
+}
 
 func lerTexto(rotulo string) string {
 	fmt.Print(rotulo)
@@ -44,11 +62,11 @@ func enviarRequisicaoTCP(conexao *net.Conn, serverAddr, email, senha string, req
 		*conexao = nil
 	}
 
-	fmt.Printf("\n[ALERTA DE REDE]: A conexão com o servidor (%s) foi perdida! Tentando reconectar...\n", serverAddr)
+	utils.MensagemAviso(fmt.Sprintf("A conexão com o servidor (%s) foi perdida! Tentando reconectar...", serverAddr))
 
 	novaConn, errDial := net.DialTimeout("tcp", serverAddr, 2*time.Second)
 	if errDial != nil {
-		fmt.Printf("[SERVIDOR OFFLINE]: O servidor (%s) caiu e continua fora do ar no momento. Aguarde ele voltar e tente novamente.\n", serverAddr)
+		utils.MensagemErro(fmt.Sprintf("O servidor (%s) caiu e continua fora do ar no momento. Aguarde ele voltar e tente novamente.", serverAddr))
 		return utils.MensagemResposta{}, false
 	}
 
@@ -67,36 +85,36 @@ func enviarRequisicaoTCP(conexao *net.Conn, serverAddr, email, senha string, req
 	reqAuthBytes, _ := json.Marshal(reqAuth)
 	if _, err := novaConn.Write(reqAuthBytes); err != nil {
 		_ = novaConn.Close()
-		fmt.Printf("[SERVIDOR OFFLINE]: Falha ao restabelecer sessão com o servidor (%s).\n", serverAddr)
+		utils.MensagemErro(fmt.Sprintf("Falha ao restabelecer sessão com o servidor (%s).", serverAddr))
 		return utils.MensagemResposta{}, false
 	}
 	var respAuthReconexao utils.MensagemResposta
 	if errAuth := json.NewDecoder(novaConn).Decode(&respAuthReconexao); errAuth != nil {
 		_ = novaConn.Close()
-		fmt.Printf("[SERVIDOR OFFLINE]: O servidor (%s) não respondeu à reconexão.\n", serverAddr)
+		utils.MensagemErro(fmt.Sprintf("O servidor (%s) não respondeu à reconexão.", serverAddr))
 		return utils.MensagemResposta{}, false
 	}
 
 	if !respAuthReconexao.Sucesso {
 		_ = novaConn.Close()
-		fmt.Println("[ERRO]:", respAuthReconexao.Mensagem)
+		utils.MensagemErro(respAuthReconexao.Mensagem)
 		return utils.MensagemResposta{}, false
 	}
 	// Reenvia a requisição original após reconectar com sucesso
 	if _, err := novaConn.Write(reqBytes); err != nil {
 		_ = novaConn.Close()
-		fmt.Printf("[SERVIDOR OFFLINE]: Perda de conexão ao reenviar requisição para (%s).\n", serverAddr)
+		utils.MensagemErro(fmt.Sprintf("Perda de conexão ao reenviar requisição para (%s).", serverAddr))
 		return utils.MensagemResposta{}, false
 	}
 	var resp utils.MensagemResposta
 	if err := json.NewDecoder(novaConn).Decode(&resp); err != nil {
 		_ = novaConn.Close()
-		fmt.Printf("[SERVIDOR OFFLINE]: Sem resposta do servidor (%s).\n", serverAddr)
+		utils.MensagemErro(fmt.Sprintf("Sem resposta do servidor (%s).", serverAddr))
 		return utils.MensagemResposta{}, false
 	}
 
 	*conexao = novaConn
-	fmt.Printf("[RECONECTADO]: Conexão restabelecida automaticamente com o servidor (%s)!\n", serverAddr)
+	utils.MensagemSucesso(fmt.Sprintf("Conexão restabelecida automaticamente com o servidor (%s)!", serverAddr))
 
 	return resp, true
 }
@@ -136,7 +154,8 @@ func exibirDetalhesReserva(indice int, r utils.Reserva) {
 		}
 	}
 
-	fmt.Printf("\n[%d] ID Reserva: %s | Rota: %s -> %s\n", indice, r.ID, origemGeral, destinoGeral)
+	utils.ExibirCabecalho(fmt.Sprintf("Reserva %d", indice))
+	fmt.Printf("ID Reserva: %s\nRota: %s -> %s\n", r.ID, origemGeral, destinoGeral)
 	if r.Status != "" {
 		fmt.Println("    Status:", r.Status)
 	}
@@ -158,6 +177,14 @@ func exibirDetalhesReserva(indice int, r utils.Reserva) {
 	}
 }
 
+func exibirResposta(resp utils.MensagemResposta) {
+	if resp.Sucesso {
+		utils.MensagemSucesso(resp.Mensagem)
+	} else {
+		utils.MensagemErro(resp.Mensagem)
+	}
+}
+
 func main() {
 	// Flag para aceitar IP dinâmico na execução do terminal
 	serverAddr := flag.String("server", "localhost:8080", "Endereço do servidor TCP (ex: 192.168.1.15:8080)")
@@ -166,7 +193,8 @@ func main() {
 	// Conecta ao endereço configurado
 	conexao, err := net.Dial("tcp", *serverAddr)
 	if err != nil {
-		log.Fatalln("Erro ao conectar ao servidor:", err)
+		utils.MensagemErro(fmt.Sprintf("Erro ao conectar ao servidor: %v", err))
+		os.Exit(1)
 	}
 	defer func() {
 		if conexao != nil {
@@ -176,33 +204,42 @@ func main() {
 
 	buf := make([]byte, 16384)
 
-	fmt.Println("==========================================")
-	fmt.Println("        VAIJUNTO - PASSAGEIRO             ")
-	fmt.Println("==========================================")
-
 	//AUTENTICAÇÃO
 	var email, senha string
 	var carteira *utils.Carteira
 	for {
-		fmt.Println("\n1. Entrar\n2. Criar conta\n0. Sair")
+		limparTela()
+		utils.ExibirCabecalho("VAIJUNTO - PASSAGEIRO")
+		utils.ExibirCabecalho("Autenticação")
+		fmt.Println("1. Entrar\n2. Criar conta\n0. Sair")
+		utils.LinhaDivisoria()
 		opcao := lerTexto("Escolha: ")
 		if opcao == "0" {
 			return
 		}
 		if opcao != "1" && opcao != "2" {
+			if !aguardarEnter() {
+				return
+			}
 			continue
 		}
 		email = lerTexto("Digite seu Email: ")
 		senha = lerTexto("Digite sua Senha: ")
 		if email == "" || senha == "" {
-			fmt.Println("Informe e-mail e senha.")
+			utils.MensagemErro("Informe e-mail e senha.")
+			if !aguardarEnter() {
+				return
+			}
 			continue
 		}
 		acao := utils.AcaoAutenticar
 		var errCarteira error
 		if opcao == "2" {
 			if senha != lerTexto("Confirme sua Senha: ") {
-				fmt.Println("Senhas diferentes.")
+				utils.MensagemErro("Senhas diferentes.")
+				if !aguardarEnter() {
+					return
+				}
 				continue
 			}
 			acao = utils.AcaoCadastrar
@@ -211,28 +248,45 @@ func main() {
 			carteira, errCarteira = utils.CarregarCarteiraExistente(email)
 		}
 		if errCarteira != nil {
-			fmt.Printf("[ERRO] Carteira local indisponível: %v. No login, restaure a carteira original; nenhuma chave será criada.\n", errCarteira)
+			utils.MensagemErro(fmt.Sprintf("Carteira local indisponível: %v. No login, restaure a carteira original; nenhuma chave será criada.", errCarteira))
+			if !aguardarEnter() {
+				return
+			}
 			continue
 		}
 		payload, _ := json.Marshal(map[string]interface{}{"email": email, "senha": senha, "chave_publica": carteira.ChavePublica, "tipo": utils.TipoPassageiro})
 		if err := json.NewEncoder(conexao).Encode(utils.MensagemRequisicao{Acao: acao, Usuario: email, Payload: payload}); err != nil {
-			log.Fatal(err)
+			utils.MensagemErro(err.Error())
+			os.Exit(1)
 		}
 		var resp utils.MensagemResposta
 		if err := json.NewDecoder(conexao).Decode(&resp); err != nil {
-			log.Fatal(err)
+			utils.MensagemErro(err.Error())
+			os.Exit(1)
 		}
 		if !resp.Sucesso {
-			fmt.Println("[ERRO]:", resp.Mensagem)
+			utils.MensagemErro(resp.Mensagem)
+			if !aguardarEnter() {
+				return
+			}
 			continue
 		}
-		fmt.Println("[SUCESSO]:", resp.Mensagem)
+		utils.MensagemSucesso(resp.Mensagem)
+		if !aguardarEnter() {
+			return
+		}
 		break
 	}
 
 	// MENU PRINCIPAL
+	primeiraExibicao := true
 	for {
-		fmt.Println("\n------------------------------------------")
+		if !primeiraExibicao && !aguardarEnter() {
+			return
+		}
+		primeiraExibicao = false
+		limparTela()
+		utils.ExibirCabecalho("Menu principal")
 		fmt.Println("1. Buscar/Reservar Caronas")
 		fmt.Println("2. Minhas Reservas")
 		fmt.Println("3. Cancelar Reserva")
@@ -241,13 +295,15 @@ func main() {
 		fmt.Println("6. Reputação (Avaliar / Ausência / Denunciar)")
 		fmt.Println("7. Auditoria Independente (Usuário / Itinerário)")
 		fmt.Println("0. Sair")
-		fmt.Println("------------------------------------------")
+		utils.LinhaDivisoria()
 
 		opcao := lerTexto("Escolha uma opção: ")
 
+		limparTela()
 		switch opcao {
 		case "1":
-			fmt.Println("\n--- BUSCAR ITINERÁRIOS (Digite 0 em qualquer campo para voltar) ---")
+			utils.ExibirCabecalho("Buscar itinerários")
+			utils.MensagemAviso("Digite 0 em qualquer campo para voltar.")
 			origem := lerTexto("Origem: ")
 			if origem == "0" {
 				continue
@@ -269,14 +325,14 @@ func main() {
 				}
 				partes := strings.Split(dataStr, "/")
 				if len(partes) != 3 {
-					fmt.Println("[ERRO]: Formato inválido. Use DD/MM/AAAA. Tente novamente.")
+					utils.MensagemErro("Formato inválido. Use DD/MM/AAAA. Tente novamente.")
 					continue
 				}
 				d, errD := strconv.Atoi(partes[0])
 				m, errM := strconv.Atoi(partes[1])
 				a, errA := strconv.Atoi(partes[2])
 				if errD != nil || errM != nil || errA != nil || d < 1 || d > 31 || m < 1 || m > 12 {
-					fmt.Println("[ERRO]: Data inválida. Tente novamente.")
+					utils.MensagemErro("Data inválida. Tente novamente.")
 					continue
 				}
 				dataFiltro = utils.NovaData(d, m, a)
@@ -306,17 +362,17 @@ func main() {
 			var itinerariosEncontrados []utils.Itinerario
 			_ = json.Unmarshal(resp.Payload, &itinerariosEncontrados)
 
-			fmt.Println("\n==========================================")
-			fmt.Printf("   %s\n", resp.Mensagem)
-			fmt.Println("==========================================")
+			utils.ExibirCabecalho("Resultados da busca")
+			fmt.Println(resp.Mensagem)
 
 			if len(itinerariosEncontrados) == 0 {
-				fmt.Println("Nenhum itinerário encontrado para a rota e data especificadas.")
+				utils.MensagemAviso("Nenhum itinerário encontrado para a rota e data especificadas.")
 				continue
 			}
 
 			for i, itin := range itinerariosEncontrados {
-				fmt.Printf("\nOPÇÃO [%d] - Preço Total: T$ %.2f\n", i+1, itin.PrecoTotal)
+				utils.ExibirCabecalho(fmt.Sprintf("Opção %d", i+1))
+				fmt.Printf("Preço total: T$ %.2f\n", itin.PrecoTotal)
 				for j, t := range itin.Trechos {
 					emp := t.EmpresaID
 					if emp == "" {
@@ -328,14 +384,14 @@ func main() {
 			}
 
 			// Pergunta se deseja reservar ou voltar (repete se digitar algo inválido)
-			fmt.Println("\n------------------------------------------")
+			utils.LinhaDivisoria()
 			var desejaReservar string
 			for {
 				desejaReservar = strings.ToLower(lerTexto("Deseja reservar algum desses itinerários? (s/n): "))
 				if desejaReservar == "s" || desejaReservar == "n" {
 					break
 				}
-				fmt.Println("[ERRO]: Digite apenas 's' para sim ou 'n' para não.")
+				utils.MensagemErro("Digite apenas 's' para sim ou 'n' para não.")
 			}
 
 			if desejaReservar == "n" {
@@ -345,7 +401,7 @@ func main() {
 			input := lerTexto("Digite o número da OPÇÃO desejada (ou 0 para cancelar): ")
 			num, err := strconv.Atoi(input)
 			if err != nil || num <= 0 || num > len(itinerariosEncontrados) {
-				fmt.Println("Reserva não realizada.")
+				utils.MensagemAviso("Reserva não realizada.")
 				continue
 			}
 
@@ -356,21 +412,26 @@ func main() {
 				continue
 			}
 			if !cot.Sucesso {
-				fmt.Println("[ERRO]", cot.Mensagem)
+				utils.MensagemErro(cot.Mensagem)
 				continue
 			}
 			var c utils.CotacaoReserva
 			if json.Unmarshal(cot.Payload, &c) != nil {
-				fmt.Println("Cotação inválida")
+				utils.MensagemErro("Cotação inválida")
 				continue
 			}
-			fmt.Printf("Saldo: %d tokens | Bloqueio: %d tokens\n", c.Saldo, c.Escrow.ValorTotal)
+			utils.ExibirCabecalho("Cotação da reserva")
+			larguras := []int{24, 22}
+			utils.TabelaCabecalho([]string{"Descrição", "Tokens"}, larguras)
+			utils.TabelaLinha([]string{"Saldo disponível", fmt.Sprint(c.Saldo)}, larguras)
+			utils.TabelaLinha([]string{"Valor a bloquear", fmt.Sprint(c.Escrow.ValorTotal)}, larguras)
+			utils.TabelaRodape(larguras)
 			if strings.ToLower(lerTexto("Confirmar bloqueio de tokens? (s/n): ")) != "s" {
 				continue
 			}
 			tx, err := blockchain.NovaTransacaoCriarEscrow(carteira, c.Escrow, c.Nonce, time.Now().Unix())
 			if err != nil {
-				fmt.Println(err)
+				utils.MensagemErro(err.Error())
 				continue
 			}
 			payloadReserva, _ := json.Marshal(utils.ReservaComTokens{Itinerario: c.Itinerario, Transacao: tx})
@@ -381,16 +442,17 @@ func main() {
 				continue
 			}
 
-			fmt.Println("\n>", respReserva.Mensagem)
+			exibirResposta(respReserva)
 
 		case "2":
 			reservas, ok := buscarReservas(&conexao, *serverAddr, email, senha, buf)
 			if !ok {
 				continue
 			}
-			fmt.Println("\n--- MINHAS RESERVAS (CONSULTA EM TEMPO REAL AO CONSÓRCIO) ---")
+			utils.ExibirCabecalho("Minhas reservas")
+			fmt.Println("Consulta em tempo real ao consórcio.")
 			if len(reservas) == 0 {
-				fmt.Println("Você não possui reservas ativas.")
+				utils.MensagemAviso("Você não possui reservas ativas.")
 				continue
 			}
 			for i, r := range reservas {
@@ -398,6 +460,11 @@ func main() {
 			}
 
 		case "3", "5":
+			if opcao == "3" {
+				utils.ExibirCabecalho("Cancelar reserva")
+			} else {
+				utils.ExibirCabecalho("Concluir viagem")
+			}
 			reservas, ok := buscarReservas(&conexao, *serverAddr, email, senha, buf)
 			if !ok {
 				continue
@@ -417,7 +484,7 @@ func main() {
 			}
 			resp, ok := enviarRequisicaoTCP(&conexao, *serverAddr, email, senha, utils.MensagemRequisicao{Acao: utils.AcaoSaldoTokens, Usuario: email}, buf)
 			if !ok || !resp.Sucesso {
-				fmt.Println(resp.Mensagem)
+				utils.MensagemErro(resp.Mensagem)
 				continue
 			}
 			var saldo utils.RespostaSaldo
@@ -434,13 +501,13 @@ func main() {
 				tx, err = blockchain.NovaTransacaoCancelarEscrow(carteira, id, saldo.ProximoNonce, time.Now().Unix())
 			}
 			if err != nil {
-				fmt.Println(err)
+				utils.MensagemErro(err.Error())
 				continue
 			}
 			payload, _ := json.Marshal(tx)
 			resp, ok = enviarRequisicaoTCP(&conexao, *serverAddr, email, senha, utils.MensagemRequisicao{Acao: acao, Usuario: email, Payload: payload}, buf)
 			if ok {
-				fmt.Println(resp.Mensagem)
+				exibirResposta(resp)
 			}
 
 		case "4":
@@ -456,8 +523,10 @@ func main() {
 				return enviarRequisicaoTCP(&conexao, *serverAddr, email, senha, r, buf)
 			}, lerTexto)
 		case "0":
-			fmt.Println("Saindo...")
+			fmt.Println(utils.CinzaClaro + "Saindo..." + utils.Reset)
 			return
+		default:
+			utils.MensagemAviso("Opção inválida.")
 		}
 	}
 }
