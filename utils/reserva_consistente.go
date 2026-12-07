@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -64,7 +65,13 @@ func gravarJSONDuravel(path string, v interface{}) error {
 	if err = os.Rename(f.Name(), path); err != nil {
 		return err
 	}
-	d, err := os.Open(filepath.Dir(path))
+	return sincronizarDiretorio(filepath.Dir(path))
+}
+func sincronizarDiretorio(dir string) error {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	d, err := os.Open(dir)
 	if err != nil {
 		return err
 	}
@@ -97,12 +104,7 @@ func aplicarRedoEscrow(r redoEscrow) error {
 	if err := os.Remove(caminhoRedo()); err != nil {
 		return err
 	}
-	d, err := os.Open(filepath.Dir(caminhoRedo()))
-	if err != nil {
-		return err
-	}
-	defer d.Close()
-	return d.Sync()
+	return sincronizarDiretorio(filepath.Dir(caminhoRedo()))
 }
 func recuperarRedoEscrow() error {
 	var r redoEscrow

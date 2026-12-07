@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"time"
 )
 
@@ -209,7 +210,7 @@ func (n *NoConsenso) salvarRodada(altura uint64, e estadoRodada) error {
 	if err == nil {
 		err = gravarVotos(caminho, dados)
 	}
-	if err == nil {
+	if err == nil && runtime.GOOS != "windows" {
 		var d *os.File
 		d, err = os.Open(filepath.Dir(caminho))
 		if err == nil {
