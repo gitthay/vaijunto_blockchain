@@ -5,3 +5,12 @@ comandos.txt
 Problema 3 - VAIJUNTO com Blockchain.pdf
 validador_key.json
 blockchain.json
+
+carteiras/
+
+dados/
+*.log
+*.votos.json
+*.rodadas.json
+*.adulterado.*
+validador_key.json

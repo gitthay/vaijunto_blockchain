@@ -89,7 +89,7 @@ func QuorumMinimo(totalValidadores int) int {
 }
 
 // NovoNoConsenso inicializa um nó de consenso pronto para operar na rede P2P HTTP do consórcio.
-func NovoNoConsenso(cfg ConfigConsenso) (*NoConsenso, error) {
+func novoNoConsensoBase(cfg ConfigConsenso) (*NoConsenso, error) {
 	if cfg.Carteira == nil {
 		return nil, errors.New("carteira do validador é obrigatória para o consenso")
 	}
@@ -149,6 +149,14 @@ func NovoNoConsenso(cfg ConfigConsenso) (*NoConsenso, error) {
 				return nil, errors.New("identidade autorizada inválida")
 			}
 		}
+	}
+	return no, nil
+}
+
+func NovoNoConsenso(cfg ConfigConsenso) (*NoConsenso, error) {
+	no, err := novoNoConsensoBase(cfg)
+	if err != nil {
+		return nil, err
 	}
 	if err := no.ValidarCadeiaComQuorum(cfg.Cadeia.ObterBlocos()); err != nil {
 		return nil, err
@@ -631,6 +639,7 @@ func (n *NoConsenso) RegistrarRotasHTTP(mux *http.ServeMux) {
 	mux.HandleFunc("/api/blockchain/propor", n.handlerPropor)
 	mux.HandleFunc("/api/blockchain/confirmar", n.handlerConfirmar)
 	mux.HandleFunc("/api/blockchain/cadeia", n.handlerCadeia)
+	mux.HandleFunc(rotaRestauracao, n.handlerRestauracao)
 	mux.HandleFunc("/api/blockchain/estado", n.handlerEstado)
 	mux.HandleFunc("/api/blockchain/auditoria/usuario", n.handlerAuditoriaUsuario)
 	mux.HandleFunc("/api/blockchain/auditoria/itinerario", n.handlerAuditoriaItinerario)

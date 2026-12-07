@@ -19,7 +19,7 @@ import (
 var leitor = bufio.NewReader(os.Stdin)
 
 // limparTela limpa o terminal e o histórico em terminais compatíveis.
-func limparTela() {
+func limparTela(carteira *utils.Carteira) {
 	cmd := exec.Command("clear")
 	cmd.Stdout = os.Stdout
 	if cmd.Run() != nil {
@@ -27,6 +27,7 @@ func limparTela() {
 	}
 	// Limpa também o histórico visível em terminais compatíveis.
 	fmt.Print("\033[3J\033[H")
+	utils.ExibirIdentidadePublica(carteira)
 }
 
 // aguardarEnter mantém os resultados visíveis antes de voltar ao menu.
@@ -46,19 +47,13 @@ func lerTexto(rotulo string) string {
 // enviarRequisicaoTCP envia uma requisição ao servidor e detecta quedas de conexão (EOF / reset).
 // Se o servidor tiver caído, avisa claramente ao usuário e tenta reconectar automaticamente
 // caso o servidor já tenha voltado ao ar.
-func enviarRequisicaoTCP(conexao *net.Conn, serverAddr, email, senha string, req utils.MensagemRequisicao, buf []byte) (utils.MensagemResposta, bool) {
-	fmt.Printf("Operação: %s | Chave pública: %s\n", req.Acao, utils.ChavePublicaDoUsuario(email))
-	reqBytes, _ := json.Marshal(req)
-
+func enviarRequisicaoTCP(conexao *net.Conn, serverAddr, email, senha string, carteira *utils.Carteira, req utils.MensagemRequisicao, buf []byte) (utils.MensagemResposta, bool) {
 	if *conexao != nil {
-		_, errW := (*conexao).Write(reqBytes)
-		if errW == nil {
-			// json.Decoder lê do socket até completar o objeto JSON (respostas grandes chegam fragmentadas)
-			var resp utils.MensagemResposta
-			if errR := json.NewDecoder(*conexao).Decode(&resp); errR == nil {
-				return resp, true
-			}
+		resp, err := utils.EnviarOperacaoAssinada(*conexao, req, carteira)
+		if err == nil {
+			return resp, true
 		}
+
 		_ = (*conexao).Close()
 		*conexao = nil
 	}
@@ -72,27 +67,9 @@ func enviarRequisicaoTCP(conexao *net.Conn, serverAddr, email, senha string, req
 	}
 
 	// Servidor voltou: reautentica automaticamente a sessão do passageiro
-	payloadAuth, _ := json.Marshal(map[string]interface{}{
-		"email":         email,
-		"senha":         senha,
-		"chave_publica": utils.ChavePublicaDoUsuario(email),
-		"tipo":          utils.TipoPassageiro,
-	})
-	reqAuth := utils.MensagemRequisicao{
-		Acao:    utils.AcaoAutenticar,
-		Usuario: email,
-		Payload: payloadAuth,
-	}
-	reqAuthBytes, _ := json.Marshal(reqAuth)
-	if _, err := novaConn.Write(reqAuthBytes); err != nil {
-		_ = novaConn.Close()
-		utils.MensagemErro(fmt.Sprintf("Falha ao restabelecer sessão com o servidor (%s).", serverAddr))
-		return utils.MensagemResposta{}, false
-	}
-	var respAuthReconexao utils.MensagemResposta
-	if errAuth := json.NewDecoder(novaConn).Decode(&respAuthReconexao); errAuth != nil {
-		_ = novaConn.Close()
-		utils.MensagemErro(fmt.Sprintf("O servidor (%s) não respondeu à reconexão.", serverAddr))
+	respAuthReconexao, err := utils.AutenticarConexao(novaConn, utils.AcaoAutenticar, email, senha, utils.TipoPassageiro, carteira)
+	if err != nil {
+		novaConn.Close()
 		return utils.MensagemResposta{}, false
 	}
 
@@ -101,29 +78,20 @@ func enviarRequisicaoTCP(conexao *net.Conn, serverAddr, email, senha string, req
 		utils.MensagemErro(respAuthReconexao.Mensagem)
 		return utils.MensagemResposta{}, false
 	}
-	// Reenvia a requisição original após reconectar com sucesso
-	if _, err := novaConn.Write(reqBytes); err != nil {
-		_ = novaConn.Close()
-		utils.MensagemErro(fmt.Sprintf("Perda de conexão ao reenviar requisição para (%s).", serverAddr))
-		return utils.MensagemResposta{}, false
-	}
-	var resp utils.MensagemResposta
-	if err := json.NewDecoder(novaConn).Decode(&resp); err != nil {
-		_ = novaConn.Close()
-		utils.MensagemErro(fmt.Sprintf("Sem resposta do servidor (%s).", serverAddr))
-		return utils.MensagemResposta{}, false
-	}
+	// Não reenvia automaticamente: a operação anterior pode ter sido confirmada
+	// antes da perda da resposta (especialmente recargas e publicação de caronas).
 
 	*conexao = novaConn
 	utils.MensagemSucesso(fmt.Sprintf("Conexão restabelecida automaticamente com o servidor (%s)!", serverAddr))
 
-	return resp, true
+	utils.MensagemAviso("Consulte o estado da operação anterior antes de tentar novamente.")
+	return utils.MensagemResposta{}, false
 }
 
 // função auxiliar para consultar as reservas do cliente
-func buscarReservas(conexao *net.Conn, serverAddr, email, senha string, buf []byte) ([]utils.Reserva, bool) {
+func buscarReservas(conexao *net.Conn, serverAddr, email, senha string, carteira *utils.Carteira, buf []byte) ([]utils.Reserva, bool) {
 	req := utils.MensagemRequisicao{Acao: utils.AcaoListarReservas, Usuario: email}
-	resp, ok := enviarRequisicaoTCP(conexao, serverAddr, email, senha, req, buf)
+	resp, ok := enviarRequisicaoTCP(conexao, serverAddr, email, senha, carteira, req, buf)
 	if !ok {
 		return nil, false
 	}
@@ -188,7 +156,7 @@ func exibirResposta(resp utils.MensagemResposta) {
 
 func main() {
 	// Flag para aceitar IP dinâmico na execução do terminal
-	serverAddr := flag.String("server", "localhost:8080", "Endereço do servidor TCP (ex: 192.168.1.15:8080)")
+	serverAddr := flag.String("server", "localhost:8081", "Endereço do servidor TCP (ex: 192.168.1.15:8081)")
 	flag.Parse()
 
 	// Conecta ao endereço configurado
@@ -209,7 +177,7 @@ func main() {
 	var email, senha string
 	var carteira *utils.Carteira
 	for {
-		limparTela()
+		limparTela(nil)
 		utils.ExibirCabecalho("VAIJUNTO - PASSAGEIRO")
 		utils.ExibirCabecalho("Autenticação")
 		fmt.Println("1. Entrar\n2. Criar conta\n0. Sair")
@@ -256,16 +224,22 @@ func main() {
 			continue
 		}
 		utils.ExibirIdentidadePublica(carteira)
-		payload, _ := json.Marshal(map[string]interface{}{"email": email, "senha": senha, "chave_publica": carteira.ChavePublica, "tipo": utils.TipoPassageiro})
-		if err := json.NewEncoder(conexao).Encode(utils.MensagemRequisicao{Acao: acao, Usuario: email, Payload: payload}); err != nil {
-			utils.MensagemErro(err.Error())
-			os.Exit(1)
+		if opcao == "1" {
+			publica := lerTexto("Digite sua chave pública: ")
+			if !strings.EqualFold(strings.TrimSpace(publica), carteira.ChavePublica) {
+				utils.MensagemErro("Chave pública não corresponde à carteira local.")
+				if !aguardarEnter() {
+					return
+				}
+				continue
+			}
 		}
-		var resp utils.MensagemResposta
-		if err := json.NewDecoder(conexao).Decode(&resp); err != nil {
+		resp, err := utils.AutenticarConexao(conexao, acao, email, senha, utils.TipoPassageiro, carteira)
+		if err != nil {
 			utils.MensagemErro(err.Error())
-			os.Exit(1)
+			return
 		}
+
 		if !resp.Sucesso {
 			utils.MensagemErro(resp.Mensagem)
 			if !aguardarEnter() {
@@ -287,9 +261,8 @@ func main() {
 			return
 		}
 		primeiraExibicao = false
-		limparTela()
+		limparTela(carteira)
 		utils.ExibirCabecalho("Menu principal")
-		utils.ExibirIdentidadePublica(carteira)
 		fmt.Println("1. Buscar/Reservar Caronas")
 		fmt.Println("2. Minhas Reservas")
 		fmt.Println("3. Cancelar Reserva")
@@ -302,8 +275,7 @@ func main() {
 
 		opcao := lerTexto("Escolha uma opção: ")
 
-		limparTela()
-		utils.ExibirIdentidadePublica(carteira)
+		limparTela(carteira)
 		switch opcao {
 		case "1":
 			utils.ExibirCabecalho("Buscar itinerários")
@@ -358,7 +330,7 @@ func main() {
 
 			payload, _ := json.Marshal(filtro)
 			req := utils.MensagemRequisicao{Acao: utils.AcaoBuscarItinerario, Usuario: email, Payload: payload}
-			resp, ok := enviarRequisicaoTCP(&conexao, *serverAddr, email, senha, req, buf)
+			resp, ok := enviarRequisicaoTCP(&conexao, *serverAddr, email, senha, carteira, req, buf)
 			if !ok {
 				continue
 			}
@@ -411,7 +383,7 @@ func main() {
 
 			itinerarioEscolhido := itinerariosEncontrados[num-1]
 			rawCotacao, _ := json.Marshal(itinerarioEscolhido)
-			cot, ok := enviarRequisicaoTCP(&conexao, *serverAddr, email, senha, utils.MensagemRequisicao{Acao: utils.AcaoCotarReserva, Usuario: email, Payload: rawCotacao}, buf)
+			cot, ok := enviarRequisicaoTCP(&conexao, *serverAddr, email, senha, carteira, utils.MensagemRequisicao{Acao: utils.AcaoCotarReserva, Usuario: email, Payload: rawCotacao}, buf)
 			if !ok {
 				continue
 			}
@@ -441,7 +413,7 @@ func main() {
 			payloadReserva, _ := json.Marshal(utils.ReservaComTokens{Itinerario: c.Itinerario, Transacao: tx})
 
 			reqReserva := utils.MensagemRequisicao{Acao: utils.AcaoReservarTrecho, Usuario: email, Payload: payloadReserva}
-			respReserva, ok := enviarRequisicaoTCP(&conexao, *serverAddr, email, senha, reqReserva, buf)
+			respReserva, ok := enviarRequisicaoTCP(&conexao, *serverAddr, email, senha, carteira, reqReserva, buf)
 			if !ok {
 				continue
 			}
@@ -449,7 +421,7 @@ func main() {
 			exibirResposta(respReserva)
 
 		case "2":
-			reservas, ok := buscarReservas(&conexao, *serverAddr, email, senha, buf)
+			reservas, ok := buscarReservas(&conexao, *serverAddr, email, senha, carteira, buf)
 			if !ok {
 				continue
 			}
@@ -469,7 +441,7 @@ func main() {
 			} else {
 				utils.ExibirCabecalho("Concluir viagem")
 			}
-			reservas, ok := buscarReservas(&conexao, *serverAddr, email, senha, buf)
+			reservas, ok := buscarReservas(&conexao, *serverAddr, email, senha, carteira, buf)
 			if !ok {
 				continue
 			}
@@ -486,7 +458,7 @@ func main() {
 			if opcao == "5" && strings.ToLower(lerTexto("Confirma que chegou ao destino final? (s/n): ")) != "s" {
 				continue
 			}
-			resp, ok := enviarRequisicaoTCP(&conexao, *serverAddr, email, senha, utils.MensagemRequisicao{Acao: utils.AcaoSaldoTokens, Usuario: email}, buf)
+			resp, ok := enviarRequisicaoTCP(&conexao, *serverAddr, email, senha, carteira, utils.MensagemRequisicao{Acao: utils.AcaoSaldoTokens, Usuario: email}, buf)
 			if !ok || !resp.Sucesso {
 				utils.MensagemErro(resp.Mensagem)
 				continue
@@ -509,22 +481,22 @@ func main() {
 				continue
 			}
 			payload, _ := json.Marshal(tx)
-			resp, ok = enviarRequisicaoTCP(&conexao, *serverAddr, email, senha, utils.MensagemRequisicao{Acao: acao, Usuario: email, Payload: payload}, buf)
+			resp, ok = enviarRequisicaoTCP(&conexao, *serverAddr, email, senha, carteira, utils.MensagemRequisicao{Acao: acao, Usuario: email, Payload: payload}, buf)
 			if ok {
 				exibirResposta(resp)
 			}
 
 		case "4":
 			utils.MenuTokens(email, carteira, func(r utils.MensagemRequisicao) (utils.MensagemResposta, bool) {
-				return enviarRequisicaoTCP(&conexao, *serverAddr, email, senha, r, buf)
+				return enviarRequisicaoTCP(&conexao, *serverAddr, email, senha, carteira, r, buf)
 			}, lerTexto)
 		case "6":
 			utils.MenuReputacao(email, carteira, func(r utils.MensagemRequisicao) (utils.MensagemResposta, bool) {
-				return enviarRequisicaoTCP(&conexao, *serverAddr, email, senha, r, buf)
+				return enviarRequisicaoTCP(&conexao, *serverAddr, email, senha, carteira, r, buf)
 			}, lerTexto)
 		case "7":
 			utils.MenuAuditoria(email, carteira, func(r utils.MensagemRequisicao) (utils.MensagemResposta, bool) {
-				return enviarRequisicaoTCP(&conexao, *serverAddr, email, senha, r, buf)
+				return enviarRequisicaoTCP(&conexao, *serverAddr, email, senha, carteira, r, buf)
 			}, lerTexto)
 		case "0":
 			fmt.Println(utils.CinzaClaro + "Saindo..." + utils.Reset)

@@ -226,7 +226,7 @@ var (
 
 // ConfigurarInstancia define a identidade da empresa e cria APENAS a pasta e os arquivos JSON
 // do servidor correspondente que está sendo iniciado nesta máquina.
-func ConfigurarInstancia(empresaID, servidorURL string) error {
+func ConfigurarInstancia(empresaID, servidorURL string, listaPeers ...string) error {
 	if empresaID != "" {
 		EmpresaAtualID = empresaID
 	}
@@ -267,7 +267,33 @@ func ConfigurarInstancia(empresaID, servidorURL string) error {
 			emissores = append(emissores, e)
 		}
 	}
-	cadeia, err := blockchain.NovaBlockchainComEstado(ArquivoBlockchain, emissores...)
+	var cadeia *blockchain.Blockchain
+	if len(listaPeers) > 0 && strings.TrimSpace(listaPeers[0]) != "" {
+		urls := []string{}
+		vistos := map[string]bool{}
+		for _, p := range strings.Split(listaPeers[0], ",") {
+			p = strings.TrimRight(strings.TrimSpace(p), "/")
+			if p != "" && p != ServidorAtualURL && !vistos[p] {
+				urls = append(urls, p)
+				vistos[p] = true
+			}
+		}
+		cfg, e := configuracaoConsenso(urls)
+		if e != nil {
+			return e
+		}
+		var backup string
+		cadeia, backup, err = blockchain.AbrirBlockchainPermissionada(ArquivoBlockchain, emissores, cfg)
+		if backup != "" {
+			RegistrarLog("[RECUPERAÇÃO] Histórico adulterado isolado em %s", backup)
+		}
+		if err == nil && backup != "" {
+			RegistrarLog("[RECUPERAÇÃO] Blockchain restaurada e estado reconstruído (altura=%d)", cadeia.Altura())
+			fmt.Printf("[RECUPERAÇÃO] Histórico isolado em %s\n[RECUPERAÇÃO] Blockchain restaurada (altura=%d).\n", backup, cadeia.Altura())
+		}
+	} else {
+		cadeia, err = blockchain.NovaBlockchainComEstado(ArquivoBlockchain, emissores...)
+	}
 	if err != nil {
 		return fmt.Errorf("erro ao inicializar blockchain local: %w", err)
 	}
@@ -328,6 +354,11 @@ func SalvarCarona(novaCarona Carona) error {
 		return err
 	}
 
+	for _, c := range caronas {
+		if c.ID == novaCarona.ID {
+			return fmt.Errorf("identificador de carona já utilizado")
+		}
+	}
 	//Adiciona a nova carona à lista
 	caronas = append(caronas, novaCarona)
 
@@ -782,6 +813,23 @@ func CancelarCaronaMotorista(caronaID, motoristaID string, confirmouComPassageir
 
 // retorna quais passageiros compraram assentos na carona (locais + consulta REST às empresas parceiras)
 func ConsultarPassageirosCarona(caronaID, motoristaID string) ([]string, error) {
+	mu.Lock()
+	caronas, err := CarregarCaronas()
+	autorizado := false
+	for _, c := range caronas {
+		if c.ID == caronaID && c.MotoristaID == motoristaID {
+			autorizado = true
+			break
+		}
+	}
+	mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	if !autorizado {
+		return nil, fmt.Errorf("carona não pertence ao motorista autenticado")
+	}
+
 	sincronizarReservasComPeers()
 	passageirosRemotos := ConsultarPassageirosRemotosDaCarona(caronaID)
 

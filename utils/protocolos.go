@@ -61,7 +61,17 @@ type ReferenciaTrechoLocal struct {
 }
 
 // Transacao2PC mantém em memória (RAM) o controle de bloqueio temporário durante o protocolo 2PC
+// ReferenciaEscrow identifica a transação sem expor a assinatura financeira
+// antes de todos os participantes estarem preparados.
+type ReferenciaEscrow struct {
+	ID        string `json:"id"`
+	Remetente string `json:"remetente"`
+	Nonce     uint64 `json:"nonce"`
+}
+
 type Transacao2PC struct {
+	PlanoEscrow      *Reserva                `json:"plano_escrow,omitempty"`
+	TxEscrow         *ReferenciaEscrow       `json:"tx_escrow,omitempty"`
 	TransacaoID      string                  `json:"transacao_id"`
 	ReservaID        string                  `json:"reserva_id,omitempty"`
 	PassageiroID     string                  `json:"passageiro_id"`
@@ -108,9 +118,12 @@ type Usuario struct {
 
 // envelope de dados enviado pelo Cliente ao Servidor.
 type MensagemRequisicao struct {
-	Acao    TipoAcao        `json:"acao"`
-	Usuario string          `json:"usuario"`
-	Payload json.RawMessage `json:"payload"`
+	Acao                TipoAcao        `json:"acao"`
+	Usuario             string          `json:"usuario"`
+	Payload             json.RawMessage `json:"payload"`
+	Assinatura          string          `json:"assinatura,omitempty"`
+	NonceIdentidade     string          `json:"nonce_identidade,omitempty"`
+	TimestampIdentidade int64           `json:"timestamp_identidade,omitempty"`
 }
 
 // envelope padrão retornado pelo Servidor.

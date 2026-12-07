@@ -307,6 +307,9 @@ func (b Bloco) AssinarVoto(validadorID string, carteira *Carteira) (VotoValidado
 // assinaturas das transações, assinatura do proponente e votos dos validadores.
 func (b Bloco) ValidarEstrutura(anterior *Bloco) error {
 	if b.Indice == 0 {
+		if anterior != nil {
+			return errors.New("gênesis só pode aparecer no início da cadeia")
+		}
 		genesis := CriarBlocoGenesis()
 		if b.Hash != genesis.Hash || b.HashAnterior != genesis.HashAnterior ||
 			b.MerkleRoot != genesis.MerkleRoot || b.Timestamp != genesis.Timestamp ||

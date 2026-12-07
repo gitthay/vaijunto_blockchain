@@ -126,37 +126,12 @@ func IniciarConsorcio(enderecoHTTP string, listaPeers string) {
 		}
 		muPeers.RUnlock()
 
-		validadoresAutorizados := make(map[string]string)
-		for _, par := range strings.Split(os.Getenv("VJ_VALIDADORES"), ",") {
-			partes := strings.SplitN(strings.TrimSpace(par), "=", 2)
-			if len(partes) == 2 && strings.TrimSpace(partes[0]) != "" && strings.TrimSpace(partes[1]) != "" {
-				validadoresAutorizados[strings.TrimSpace(partes[0])] = strings.TrimSpace(partes[1])
-			}
+		cfg, err := configuracaoConsenso(urlsPeers)
+		if err != nil {
+			panic(err)
 		}
-
-		// Todos os quatro nós devem usar a mesma altura de ativação.
-		var ativacaoRodadas uint64
-		if len(urlsPeers) > 0 {
-			ativacaoRodadas = 1
-			if raw := strings.TrimSpace(os.Getenv("VJ_RODADA_ATIVACAO")); raw != "" {
-				var err error
-				ativacaoRodadas, err = strconv.ParseUint(raw, 10, 64)
-				if err != nil || ativacaoRodadas == 0 {
-					panic("VJ_RODADA_ATIVACAO deve ser um índice positivo")
-				}
-			}
-		}
-		no, err := blockchain.NovoNoConsenso(blockchain.ConfigConsenso{
-			ValidadorID:            EmpresaAtualID,
-			AlturaAtivacaoRodadas:  ativacaoRodadas,
-			URLPropria:             ServidorAtualURL,
-			Carteira:               CarteiraValidador,
-			Cadeia:                 CadeiaLocal,
-			Peers:                  urlsPeers,
-			TotalValidadores:       len(urlsPeers) + 1,
-			ValidadoresAutorizados: validadoresAutorizados,
-			AutorizarTransacao:     autorizarConclusaoDistribuida,
-		})
+		cfg.Cadeia = CadeiaLocal
+		no, err := blockchain.NovoNoConsenso(cfg)
 		if err != nil {
 			panic(err)
 		} else {
@@ -619,6 +594,8 @@ func buscarItinerariosNoGrafo(grafo GrafoCidades, origem, destino string) []Itin
 // ============================================================================
 
 type Requisicao2PCPrepare struct {
+	PlanoEscrow      *Reserva                `json:"plano_escrow,omitempty"`
+	TxEscrow         *ReferenciaEscrow       `json:"tx_escrow,omitempty"`
 	TransacaoID      string                  `json:"transacao_id"`
 	ReservaID        string                  `json:"reserva_id"`
 	PassageiroID     string                  `json:"passageiro_id"`
@@ -1768,4 +1745,38 @@ func sincronizarCaronasInativasComPeer(urlPeer string) {
 			NotificarCancelamentoCaronaRemota(urlPeer, "", c.ID)
 		}
 	}
+}
+
+func configuracaoConsenso(urlsPeers []string) (blockchain.ConfigConsenso, error) {
+	validadoresAutorizados := make(map[string]string)
+	for _, par := range strings.Split(os.Getenv("VJ_VALIDADORES"), ",") {
+		partes := strings.SplitN(strings.TrimSpace(par), "=", 2)
+		if len(partes) == 2 && strings.TrimSpace(partes[0]) != "" && strings.TrimSpace(partes[1]) != "" {
+			validadoresAutorizados[strings.TrimSpace(partes[0])] = strings.TrimSpace(partes[1])
+		}
+	}
+
+	// Todos os quatro nós devem usar a mesma altura de ativação.
+	var ativacaoRodadas uint64
+	if len(urlsPeers) > 0 {
+		ativacaoRodadas = 1
+		if raw := strings.TrimSpace(os.Getenv("VJ_RODADA_ATIVACAO")); raw != "" {
+			var err error
+			ativacaoRodadas, err = strconv.ParseUint(raw, 10, 64)
+			if err != nil || ativacaoRodadas == 0 {
+				return blockchain.ConfigConsenso{}, fmt.Errorf("VJ_RODADA_ATIVACAO deve ser um índice positivo")
+			}
+		}
+	}
+	return blockchain.ConfigConsenso{
+		ValidadorID:            EmpresaAtualID,
+		AlturaAtivacaoRodadas:  ativacaoRodadas,
+		URLPropria:             ServidorAtualURL,
+		Carteira:               CarteiraValidador,
+		Cadeia:                 CadeiaLocal,
+		Peers:                  urlsPeers,
+		TotalValidadores:       len(urlsPeers) + 1,
+		ValidadoresAutorizados: validadoresAutorizados,
+		AutorizarTransacao:     autorizarConclusaoDistribuida,
+	}, nil
 }

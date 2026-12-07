@@ -4,11 +4,13 @@ package utils
 // revertida por timeout do 2PC. O coordenador registra a intenção antes do envio
 // ao ledger e repete a mesma transação assinada durante a recuperação.
 import (
+	"bytes"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"sort"
 	"strings"
@@ -136,13 +138,27 @@ func prepararEscrowLocal(req Requisicao2PCPrepare) (bool, string) {
 	var tx Transacao2PC
 	err := lerJSONDuravel(caminhoParticipante(req.ReservaID), &tx)
 	if err == nil {
-		if tx.TransacaoID == req.TransacaoID && tx.Estado != EstadoAborted {
+		if tx.TransacaoID == req.TransacaoID && tx.Estado != EstadoAborted && reflect.DeepEqual(tx.TrechosLocais, req.TrechosLocais) && mesmoPlanoEscrow(tx.PlanoEscrow, req.PlanoEscrow) && reflect.DeepEqual(tx.TxEscrow, req.TxEscrow) {
 			return true, "Já preparado"
 		}
 		return false, "Reserva já utilizada ou abortada"
 	}
 	if !os.IsNotExist(err) {
 		return false, err.Error()
+	}
+	{
+		if req.PlanoEscrow == nil || req.TxEscrow == nil || req.PlanoEscrow.ID != req.ReservaID || req.PlanoEscrow.PassageiroID != req.PassageiroID || req.PlanoEscrow.CoordenadorURL != req.CoordenadorURL || req.TxEscrow.ID == "" || req.TxEscrow.Remetente == "" || req.TxEscrow.Nonce == 0 || req.PlanoEscrow.ValorTotal <= 0 {
+			return false, "Plano financeiro inválido"
+		}
+		var refs []ReferenciaTrechoLocal
+		for _, tr := range req.PlanoEscrow.Itinerario {
+			if tr.ServidorURL == ServidorAtualURL || tr.ServidorURL == "" && req.CoordenadorURL == ServidorAtualURL {
+				refs = append(refs, ReferenciaTrechoLocal{tr.CaronaID, tr.Origem, tr.Destino})
+			}
+		}
+		if !reflect.DeepEqual(refs, req.TrechosLocais) && !(len(refs) == 0 && len(req.TrechosLocais) == 0) {
+			return false, "Trechos divergentes"
+		}
 	}
 	cs, err := CarregarCaronas()
 	if err != nil {
@@ -172,7 +188,7 @@ func prepararEscrowLocal(req Requisicao2PCPrepare) (bool, string) {
 			return false, "Trecho indisponível"
 		}
 	}
-	tx = Transacao2PC{TransacaoID: req.TransacaoID, ReservaID: req.ReservaID, PassageiroID: req.PassageiroID, EmpresaOrigemID: req.EmpresaOrigemID, CoordenadorURL: req.CoordenadorURL, TimestampLamport: req.TimestampLamport, Estado: EstadoPrepared, TrechosLocais: req.TrechosLocais, CriadoEm: time.Now()}
+	tx = Transacao2PC{PlanoEscrow: req.PlanoEscrow, TxEscrow: req.TxEscrow, TransacaoID: req.TransacaoID, ReservaID: req.ReservaID, PassageiroID: req.PassageiroID, EmpresaOrigemID: req.EmpresaOrigemID, CoordenadorURL: req.CoordenadorURL, TimestampLamport: req.TimestampLamport, Estado: EstadoPrepared, TrechosLocais: req.TrechosLocais, CriadoEm: time.Now()}
 	if err = salvarAssentosEscrow(cs, tx); err != nil {
 		return false, err.Error()
 	}
@@ -199,7 +215,28 @@ func confirmarEscrowLocal(id string, res Reserva) (bool, string) {
 	if !ok || x.Cancelado {
 		return false, "Escrow não confirmado ou cancelado"
 	}
+	if tx.TxEscrow != nil {
+		if !referenciaEscrowConfirmada(id, tx.TxEscrow) || x.Passageiro != tx.TxEscrow.Remetente || tx.PlanoEscrow == nil || float64(x.ValorTotal) != tx.PlanoEscrow.ValorTotal {
+			return false, "Transação financeira original não confirmada"
+		}
+		res = *tx.PlanoEscrow
+	}
 	if tx.Estado == EstadoCommitted {
+		// Regrava a imagem durável se a reserva local desapareceu.
+		if tx.PlanoEscrow != nil {
+			rs, err := CarregarReservas()
+			if err != nil {
+				return false, err.Error()
+			}
+			for _, r := range rs {
+				if r.ID == id {
+					return true, "Já confirmado"
+				}
+			}
+			if err := SalvarOuAtualizarReservaLocalSemLock(res); err != nil {
+				return false, err.Error()
+			}
+		}
 		return true, "Já confirmado"
 	}
 	if res.ID != id || res.PassageiroID != tx.PassageiroID || res.CoordenadorURL != tx.CoordenadorURL {
@@ -320,7 +357,7 @@ func coordenarEscrow(email string, it Itinerario, id string, tx blockchain.Trans
 	}
 	lamport := IncrementarLamport()
 	for _, srv := range op.Servidores {
-		req := Requisicao2PCPrepare{TransacaoID: id, ReservaID: id, PassageiroID: email, EmpresaOrigemID: EmpresaAtualID, CoordenadorURL: ServidorAtualURL, TimestampLamport: lamport, TrechosLocais: grupos[srv]}
+		req := Requisicao2PCPrepare{PlanoEscrow: &op.Reserva, TxEscrow: &ReferenciaEscrow{ID: op.Tx.ID, Remetente: op.Tx.Remetente, Nonce: op.Tx.Nonce}, TransacaoID: id, ReservaID: id, PassageiroID: email, EmpresaOrigemID: EmpresaAtualID, CoordenadorURL: ServidorAtualURL, TimestampLamport: lamport, TrechosLocais: grupos[srv]}
 		var ok bool
 		var msg string
 		if srv == ServidorAtualURL {
@@ -365,6 +402,7 @@ func avancarOperacaoEscrow(op *operacaoReserva) (*Reserva, error) {
 	if op.Fase == "FINANCEIRO" {
 		muCadeia.Lock()
 		err := sincronizarLedger()
+		sincronizado := err == nil
 		if err == nil {
 			if _, ok := CadeiaLocal.Estado().Escrow(id); !ok {
 				_, err = submeterTransacaoLocked(op.Tx)
@@ -381,7 +419,7 @@ func avancarOperacaoEscrow(op *operacaoReserva) (*Reserva, error) {
 		}
 		nonceConsumido := CadeiaLocal.Estado().NonceAtual(op.Tx.Remetente) >= op.Tx.Nonce
 		muCadeia.Unlock()
-		if !ok && nonceConsumido && !confirmada {
+		if sincronizado && !ok && nonceConsumido && !confirmada {
 			op.Fase = "ABORT"
 			if err := gravarJSONDuravel(caminhoOperacao(id), op); err != nil {
 				return nil, err
@@ -441,6 +479,54 @@ func recuperarOperacoesEscrow() {
 			_, _ = avancarOperacaoEscrow(&op)
 		}
 	}
+	// Participantes recuperam decisões financeiras mesmo sem o coordenador.
+	if err := sincronizarLedger(); err != nil {
+		return
+	}
+	reconciliarParticipantesEscrow()
+}
+
+func mesmoPlanoEscrow(a, b *Reserva) bool {
+	x, err := json.Marshal(a)
+	if err != nil {
+		return false
+	}
+	y, err := json.Marshal(b)
+	return err == nil && bytes.Equal(x, y)
+}
+
+// Confere a referência com a transação registrada no ledger, não com o COMMIT HTTP.
+func referenciaEscrowConfirmada(reservaID string, ref *ReferenciaEscrow) bool {
+	if ref == nil {
+		return false
+	}
+	for _, b := range CadeiaLocal.ObterBlocos() {
+		for _, t := range b.Transacoes {
+			if t.ID != ref.ID || t.Tipo != blockchain.TxCriarEscrow || t.Remetente != ref.Remetente || t.Nonce != ref.Nonce {
+				continue
+			}
+			var payload blockchain.PayloadCriarEscrow
+			return json.Unmarshal(t.Payload, &payload) == nil && payload.ReservaID == reservaID
+		}
+	}
+	return false
+}
+
+func transacaoEscrowConfirmada(id string) bool {
+	for _, b := range CadeiaLocal.ObterBlocos() {
+		for _, t := range b.Transacoes {
+			if t.ID == id && t.Tipo == blockchain.TxCriarEscrow {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func reconciliarParticipantesEscrow() {
+	if CadeiaLocal == nil {
+		return
+	}
 	// Também trata cancelamento de participante que ainda não recebeu COMMIT.
 	participantes, _ := filepath.Glob(filepath.Join(filepath.Dir(ArquivoReservas), "participantes_escrow", "*.json"))
 	for _, p := range participantes {
@@ -448,6 +534,10 @@ func recuperarOperacoesEscrow() {
 		if lerJSONDuravel(p, &tx) == nil {
 			if x, ok := CadeiaLocal.Estado().Escrow(tx.ReservaID); ok && x.Cancelado {
 				abortarEscrowLocal(tx.ReservaID, true)
+			} else if ok && (tx.Estado == EstadoPrepared || tx.Estado == EstadoCommitted) && tx.PlanoEscrow != nil && tx.TxEscrow != nil {
+				confirmarEscrowLocal(tx.ReservaID, *tx.PlanoEscrow)
+			} else if !ok && tx.Estado == EstadoPrepared && tx.TxEscrow != nil && CadeiaLocal.Estado().NonceAtual(tx.TxEscrow.Remetente) >= tx.TxEscrow.Nonce && !transacaoEscrowConfirmada(tx.TxEscrow.ID) {
+				abortarEscrowLocal(tx.ReservaID, false)
 			}
 		}
 	}
