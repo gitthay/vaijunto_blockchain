@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"sync"
+	"time"
 )
 
 // O registro de voto é gravado antes de devolver a assinatura ao proponente.
@@ -42,6 +43,9 @@ func (n *NoConsenso) carregarVotos() error {
 
 // Chamado com n.mu adquirido. Nunca substitui um voto por outro hash.
 func (n *NoConsenso) persistirVoto(b Bloco) error {
+	if n.usaRodadas(b.Indice) {
+		return ErrPropostaRejeitada
+	}
 	if h, ok := n.votosEmitidos[b.Indice]; ok {
 		if h != b.Hash {
 			return ErrPropostaRejeitada
@@ -134,7 +138,7 @@ func (n *NoConsenso) quorumDisponivel() bool {
 			}
 			defer r.Body.Close()
 			var id IdentidadeNo
-			if r.StatusCode != http.StatusOK || json.NewDecoder(r.Body).Decode(&id) != nil || n.verificarValidadorAutorizado(id.Endereco, id.ChavePublica) != nil {
+			if r.StatusCode != http.StatusOK || json.NewDecoder(r.Body).Decode(&id) != nil || n.verificarValidadorAutorizado(id.Endereco, id.ChavePublica) != nil || id.AtivacaoRodadas != n.alturaAtivacaoRodadas {
 				return
 			}
 			mu.Lock()
@@ -178,9 +182,9 @@ func (n *NoConsenso) buscarPropostaPendente(topo Bloco) (*Bloco, error) {
 	peers := append([]string(nil), n.peers...)
 	local, ok := n.propostasVotadas[topo.Indice+1]
 	n.mu.Unlock()
-	var melhor *Bloco
+	grupos := map[string]Bloco{}
 	if ok {
-		melhor = &local
+		n.agregarCandidato(grupos, local, topo)
 	}
 	candidatos := make(chan Bloco, len(peers))
 	var wg sync.WaitGroup
@@ -203,13 +207,77 @@ func (n *NoConsenso) buscarPropostaPendente(topo Bloco) (*Bloco, error) {
 	wg.Wait()
 	close(candidatos)
 	for b := range candidatos {
-		if melhor != nil && melhor.Hash != b.Hash {
-			return nil, fmt.Errorf("%w: propostas conflitantes na mesma altura", ErrPropostaRejeitada)
-		}
-		if melhor == nil {
-			c := b
-			melhor = &c
+		n.agregarCandidato(grupos, b, topo)
+	}
+	var melhor, certificado *Bloco
+	for _, b := range grupos {
+		c := b
+		melhor = &c
+		if n.ValidarQuorumBloco(c) == nil {
+			if certificado != nil {
+				return nil, ErrCadeiaAdulterada
+			}
+			certificado = &c
 		}
 	}
+	if certificado != nil {
+		return certificado, nil
+	}
+	if len(grupos) > 1 {
+		return nil, fmt.Errorf("%w: propostas conflitantes sem certificado", ErrPropostaRejeitada)
+	}
 	return melhor, nil
+}
+
+// Une somente assinaturas válidas do mesmo hash.
+func (n *NoConsenso) agregarCandidato(grupos map[string]Bloco, b Bloco, topo Bloco) {
+	if b.ValidarEstrutura(&topo) != nil || n.verificarValidadorAutorizado(b.ProponenteEndereco, b.ProponentePubKey) != nil {
+		return
+	}
+	c, ok := grupos[b.Hash]
+	if !ok {
+		c = b
+		c.Votos = nil
+	}
+	vistos := map[string]bool{}
+	for _, v := range c.Votos {
+		vistos[v.Endereco] = true
+	}
+	for _, v := range b.Votos {
+		if !vistos[v.Endereco] && n.verificarValidadorAutorizado(v.Endereco, v.ChavePublica) == nil && ValidarIdentidadeAssinada(v.Endereco, v.ChavePublica, []byte(b.Hash), v.Assinatura) == nil {
+			c.Votos = append(c.Votos, v)
+			vistos[v.Endereco] = true
+		}
+	}
+	if len(c.Votos) > 0 {
+		grupos[b.Hash] = c
+	}
+}
+
+// RecuperarPendencias retoma propostas sem reenvio pelo cliente.
+func (n *NoConsenso) RecuperarPendencias() error {
+	if _, err := n.SincronizarComPeers(); err != nil {
+		return err
+	}
+	if n.usaRodadas(n.cadeia.UltimoBloco().Indice + 1) {
+		return n.recuperarRodadas()
+	}
+	b, err := n.buscarPropostaPendente(n.cadeia.UltimoBloco())
+	if err != nil || b == nil {
+		return err
+	}
+	if n.ValidarQuorumBloco(*b) == nil {
+		n.muProposta.Lock()
+		defer n.muProposta.Unlock()
+		if err := n.ReceberBlocoConfirmado(*b); err != nil {
+			return err
+		}
+		n.propagarBlocoConfirmado(*b)
+		return nil
+	}
+	if err := b.ValidarTimestampProposta(time.Now()); err != nil {
+		return err
+	}
+	_, err = n.proporLocalmente(b.Transacoes)
+	return err
 }

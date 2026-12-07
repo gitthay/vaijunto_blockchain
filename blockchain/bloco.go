@@ -60,6 +60,7 @@ type Bloco struct {
 	ProponentePubKey     string          `json:"proponente_chave_publica"`
 	Hash                 string          `json:"hash"`
 	AssinaturaProponente string          `json:"assinatura_proponente"`
+	RodadaConsenso       uint64          `json:"rodada_consenso,omitempty"`
 	Votos                []VotoValidador `json:"votos,omitempty"`
 }
 
@@ -309,7 +310,7 @@ func (b Bloco) ValidarEstrutura(anterior *Bloco) error {
 		genesis := CriarBlocoGenesis()
 		if b.Hash != genesis.Hash || b.HashAnterior != genesis.HashAnterior ||
 			b.MerkleRoot != genesis.MerkleRoot || b.Timestamp != genesis.Timestamp ||
-			len(b.Transacoes) != 0 || b.ProponenteID != genesis.ProponenteID {
+			len(b.Transacoes) != 0 || b.ProponenteID != genesis.ProponenteID || b.RodadaConsenso != 0 || len(b.Votos) != 0 || b.ProponenteEndereco != "" || b.ProponentePubKey != "" || b.AssinaturaProponente != "" {
 			return errors.New("bloco gênesis adulterado ou incompatível com o consórcio")
 		}
 		return nil
@@ -366,7 +367,7 @@ func (b Bloco) ValidarEstrutura(anterior *Bloco) error {
 			return fmt.Errorf("bloco #%d possui voto duplicado do validador %s", b.Indice, voto.Endereco)
 		}
 		vistos[voto.Endereco] = true
-		if err := ValidarIdentidadeAssinada(voto.Endereco, voto.ChavePublica, []byte(b.Hash), voto.Assinatura); err != nil {
+		if err := ValidarIdentidadeAssinada(voto.Endereco, voto.ChavePublica, b.bytesVotoConfirmacao(), voto.Assinatura); err != nil {
 			return fmt.Errorf("voto #%d inválido no bloco #%d: %w", i, b.Indice, err)
 		}
 	}

@@ -33,34 +33,39 @@ type ConfigConsenso struct {
 	ValidadoresAutorizados map[string]string     // Opcional: mapa endereco -> chavePublicaHex dos nós autorizados
 	AutorizarTransacao     func(Transacao) error // Opcional: validação extra de domínio (ex.: conclusão de reserva)
 	TimeoutHTTP            time.Duration
+	AlturaAtivacaoRodadas  uint64 // 0 mantém protocolo anterior; demais valores exigem certificado de rodada a partir desta altura
 }
 
 // IdentidadeNo descreve a identidade pública e o estado do topo da cadeia de um nó do consórcio.
 type IdentidadeNo struct {
-	ValidadorID  string `json:"validador_id"`
-	Endereco     string `json:"endereco"`
-	ChavePublica string `json:"chave_publica"`
-	Altura       int    `json:"altura"`
-	HashTopo     string `json:"hash_topo"`
-	QuorumMinimo int    `json:"quorum_minimo"`
+	ValidadorID     string `json:"validador_id"`
+	Endereco        string `json:"endereco"`
+	ChavePublica    string `json:"chave_publica"`
+	Altura          int    `json:"altura"`
+	HashTopo        string `json:"hash_topo"`
+	QuorumMinimo    int    `json:"quorum_minimo"`
+	AtivacaoRodadas uint64 `json:"ativacao_rodadas,omitempty"`
 }
 
 // NoConsenso coordena a proposição de blocos, votação assinada (Ed25519),
 // tolerância à queda de nós, sincronização pós-queda e rejeição automática de históricos adulterados.
 type NoConsenso struct {
-	mu                     sync.Mutex // Protege apenas estado local/cadeia/votos (NUNCA mantido durante I/O HTTP)
-	muProposta             sync.Mutex // Serializa propostas originadas por este nó
-	validadorID            string
-	urlPropria             string
-	carteira               *Carteira
-	cadeia                 *Blockchain
-	peers                  []string
-	totalValidadores       int
-	validadoresAutorizados map[string]string
-	autorizarTransacao     func(Transacao) error
-	propostasVotadas       map[uint64]Bloco
-	votosEmitidos          map[uint64]string // indice -> hash votado (IMUTÁVEL: impede equivocação/voto duplo BFT)
-	clienteHTTP            *http.Client
+	mu                       sync.Mutex // Protege apenas estado local/cadeia/votos (NUNCA mantido durante I/O HTTP)
+	muProposta               sync.Mutex // Serializa propostas originadas por este nó
+	validadorID              string
+	urlPropria               string
+	carteira                 *Carteira
+	cadeia                   *Blockchain
+	peers                    []string
+	totalValidadores         int
+	validadoresAutorizados   map[string]string
+	autorizarTransacao       func(Transacao) error
+	propostasVotadas         map[uint64]Bloco
+	votosEmitidos            map[uint64]string // indice -> hash votado (IMUTÁVEL: impede equivocação/voto duplo BFT)
+	clienteHTTP              *http.Client
+	alturaAtivacaoRodadas    uint64
+	estadosRodadas           map[uint64]estadoRodada
+	falhaPersistenciaRodadas bool
 }
 
 // QuorumMinimo calcula o número mínimo de assinaturas de validadores para confirmar um bloco.
@@ -131,9 +136,35 @@ func NovoNoConsenso(cfg ConfigConsenso) (*NoConsenso, error) {
 		votosEmitidos:          make(map[uint64]string),
 		propostasVotadas:       make(map[uint64]Bloco),
 		clienteHTTP:            &http.Client{Timeout: timeout},
+		alturaAtivacaoRodadas:  cfg.AlturaAtivacaoRodadas,
+		estadosRodadas:         make(map[uint64]estadoRodada),
+	}
+	if cfg.AlturaAtivacaoRodadas > 0 {
+		if total != 4 || len(autorizados) != total || autorizados[cfg.Carteira.Endereco] != cfg.Carteira.ChavePublica {
+			return nil, errors.New("consenso por rodadas exige quatro identidades autorizadas, incluindo a local")
+		}
+		for end, pub := range autorizados {
+			derivado, err := DerivarEndereco(pub)
+			if err != nil || derivado != end {
+				return nil, errors.New("identidade autorizada inválida")
+			}
+		}
+	}
+	if err := no.ValidarCadeiaComQuorum(cfg.Cadeia.ObterBlocos()); err != nil {
+		return nil, err
 	}
 	if err := no.carregarVotos(); err != nil {
 		return nil, err
+	}
+	if cfg.AlturaAtivacaoRodadas > 0 {
+		for altura := range no.votosEmitidos {
+			if altura >= cfg.AlturaAtivacaoRodadas {
+				return nil, errors.New("voto do protocolo anterior em altura reservada ao consenso por rodadas; conclua a migração coordenada")
+			}
+		}
+		if err := no.carregarRodadas(); err != nil {
+			return nil, err
+		}
 	}
 	return no, nil
 }
@@ -161,6 +192,9 @@ func (n *NoConsenso) AtualizarPeers(peers []string, totalValidadores int) {
 		}
 	}
 	n.peers = peersLimpos
+	if n.alturaAtivacaoRodadas > 0 {
+		return
+	}
 	if totalValidadores > 0 {
 		n.totalValidadores = totalValidadores
 	} else {
@@ -172,12 +206,13 @@ func (n *NoConsenso) AtualizarPeers(peers []string, totalValidadores int) {
 func (n *NoConsenso) Identidade() IdentidadeNo {
 	topo := n.cadeia.UltimoBloco()
 	return IdentidadeNo{
-		ValidadorID:  n.validadorID,
-		Endereco:     n.carteira.Endereco,
-		ChavePublica: n.carteira.ChavePublica,
-		Altura:       n.cadeia.Altura(),
-		HashTopo:     topo.Hash,
-		QuorumMinimo: n.Quorum(),
+		ValidadorID:     n.validadorID,
+		Endereco:        n.carteira.Endereco,
+		ChavePublica:    n.carteira.ChavePublica,
+		Altura:          n.cadeia.Altura(),
+		HashTopo:        topo.Hash,
+		QuorumMinimo:    n.Quorum(),
+		AtivacaoRodadas: n.alturaAtivacaoRodadas,
 	}
 }
 
@@ -188,6 +223,9 @@ func (n *NoConsenso) ValidarQuorumBloco(bloco Bloco) error {
 		return nil
 	}
 
+	if n.usaRodadas(bloco.Indice) != (bloco.RodadaConsenso > 0) {
+		return fmt.Errorf("%w: versão de consenso incompatível na altura %d", ErrCadeiaAdulterada, bloco.Indice)
+	}
 	if err := n.verificarValidadorAutorizado(bloco.ProponenteEndereco, bloco.ProponentePubKey); err != nil {
 		return fmt.Errorf("proponente do bloco #%d rejeitado: %w", bloco.Indice, err)
 	}
@@ -201,7 +239,7 @@ func (n *NoConsenso) ValidarQuorumBloco(bloco Bloco) error {
 		if err := n.verificarValidadorAutorizado(voto.Endereco, voto.ChavePublica); err != nil {
 			return fmt.Errorf("voto #%d no bloco #%d rejeitado: %w", i, bloco.Indice, err)
 		}
-		if err := ValidarIdentidadeAssinada(voto.Endereco, voto.ChavePublica, []byte(bloco.Hash), voto.Assinatura); err != nil {
+		if err := ValidarIdentidadeAssinada(voto.Endereco, voto.ChavePublica, bloco.bytesVotoConfirmacao(), voto.Assinatura); err != nil {
 			return fmt.Errorf("assinatura inválida no voto #%d do bloco #%d: %w", i, bloco.Indice, err)
 		}
 		vistos[voto.Endereco] = true
@@ -248,7 +286,11 @@ func (n *NoConsenso) ProporEConfirmarBloco(transacoes []Transacao) (Bloco, error
 	if len(nosOrdenados) > 1 && n.urlPropria != "" {
 		for _, alvo := range nosOrdenados {
 			if alvo == n.urlPropria {
-				return n.proporLocalmente(transacoes)
+				b, err := n.proporLocalmente(transacoes)
+				if n.usaRodadas(n.cadeia.UltimoBloco().Indice+1) && errors.Is(err, ErrQuorumNaoAtingido) {
+					continue
+				}
+				return b, err
 			}
 			bloco, alcancou, err := n.encaminharSubmissaoPeer(alvo, transacoes)
 			if !alcancou {
@@ -256,6 +298,9 @@ func (n *NoConsenso) ProporEConfirmarBloco(transacoes []Transacao) (Bloco, error
 				continue
 			}
 			if err != nil {
+				if n.usaRodadas(n.cadeia.UltimoBloco().Indice+1) && errors.Is(err, ErrQuorumNaoAtingido) {
+					continue
+				}
 				return Bloco{}, err
 			}
 			// Garante que a cadeia local já refletiu o bloco recém-confirmado
@@ -299,6 +344,16 @@ func (n *NoConsenso) listarNosOrdenados() []string {
 }
 
 func (n *NoConsenso) proporLocalmente(transacoes []Transacao) (Bloco, error) {
+	if _, err := n.SincronizarComPeers(); err != nil {
+		return Bloco{}, err
+	}
+	if n.usaRodadas(n.cadeia.UltimoBloco().Indice + 1) {
+		return n.proporRodadas(transacoes)
+	}
+	return n.proporLegado(transacoes)
+}
+
+func (n *NoConsenso) proporLegado(transacoes []Transacao) (Bloco, error) {
 	n.muProposta.Lock()
 	defer n.muProposta.Unlock()
 
@@ -340,6 +395,10 @@ func (n *NoConsenso) proporLocalmente(transacoes []Transacao) (Bloco, error) {
 	// 2. Valida na máquina de estados e monta bloco candidato sob lock curto (sem I/O de rede)
 	n.mu.Lock()
 	topo := n.cadeia.UltimoBloco()
+	if n.usaRodadas(topo.Indice + 1) {
+		n.mu.Unlock()
+		return Bloco{}, ErrPropostaRejeitada
+	}
 	bloco, existe := n.propostasVotadas[topo.Indice+1]
 	var err error
 	if !existe && remota != nil && remota.Indice == topo.Indice+1 && remota.HashAnterior == topo.Hash {
@@ -434,6 +493,9 @@ func (n *NoConsenso) proporLocalmente(transacoes []Transacao) (Bloco, error) {
 // na máquina de estados, retorna o voto assinado deste validador.
 // Aplica regra estrita BFT: NUNCA emite voto duplo para hashes diferentes na mesma altura.
 func (n *NoConsenso) AvaliarProposta(bloco Bloco) (VotoValidador, error) {
+	if n.usaRodadas(bloco.Indice) || bloco.RodadaConsenso != 0 {
+		return VotoValidador{}, ErrPropostaRejeitada
+	}
 	if err := n.verificarValidadorAutorizado(bloco.ProponenteEndereco, bloco.ProponentePubKey); err != nil {
 		return VotoValidador{}, fmt.Errorf("%w: %v", ErrPropostaRejeitada, err)
 	}
@@ -486,7 +548,16 @@ func (n *NoConsenso) ReceberBlocoConfirmado(bloco Bloco) error {
 	// Idempotência: se o bloco exato já está gravado neste índice, nada a fazer
 	if existente, ok := n.cadeia.ObterBlocoPorIndice(bloco.Indice); ok {
 		if existente.Hash == bloco.Hash {
-			return nil
+			var anterior *Bloco
+			if bloco.Indice > 0 {
+				if b, ok := n.cadeia.ObterBlocoPorIndice(bloco.Indice - 1); ok {
+					anterior = &b
+				}
+			}
+			if err := bloco.ValidarEstrutura(anterior); err != nil {
+				return err
+			}
+			return n.ValidarQuorumBloco(bloco)
 		}
 		return fmt.Errorf("%w: conflito de hash no índice #%d", ErrCadeiaAdulterada, bloco.Indice)
 	}
@@ -553,6 +624,7 @@ func (n *NoConsenso) SincronizarComPeers() (bool, error) {
 
 // RegistrarRotasHTTP acopla os endpoints REST da blockchain ao mux do servidor da empresa.
 func (n *NoConsenso) RegistrarRotasHTTP(mux *http.ServeMux) {
+	n.registrarRotasRodadas(mux)
 	mux.HandleFunc("/api/blockchain/identidade", n.handlerIdentidade)
 	mux.HandleFunc("/api/blockchain/pendente", n.handlerPendente)
 	mux.HandleFunc("/api/blockchain/submeter", n.handlerSubmeter)
@@ -588,7 +660,15 @@ func (n *NoConsenso) encaminharSubmissaoPeer(peerURL string, txs []Transacao) (B
 	if err != nil {
 		return Bloco{}, true, err
 	}
-	resp, err := n.clienteHTTP.Post(peerURL+"/api/blockchain/submeter", "application/json", bytes.NewReader(payload))
+	// Uma submissão por rodadas pode executar várias fases e novas tentativas.
+	// O timeout curto de cada chamada P2P não deve abortar a submissão inteira.
+	cliente := n.clienteHTTP
+	if n.usaRodadas(n.cadeia.UltimoBloco().Indice + 1) {
+		c := *n.clienteHTTP
+		c.Timeout = 20 * n.clienteHTTP.Timeout
+		cliente = &c
+	}
+	resp, err := cliente.Post(peerURL+"/api/blockchain/submeter", "application/json", bytes.NewReader(payload))
 	if err != nil || resp == nil {
 		return Bloco{}, false, err
 	}

@@ -133,4 +133,24 @@ func TestRecuperacaoConsenso(t *testing.T) {
 		t.Fatal("saldo incorreto após retorno")
 	}
 
+	// Simula perda da mensagem de confirmação: três votos persistidos,
+	// mas nenhuma confirmação. Recuperação sem reenviar as transações.
+	tx3, _ := NovaTransacaoEmissao(cfg[0].Carteira, alice.Endereco, 25, 3, time.Now().Unix())
+	topo := cfg[0].Cadeia.UltimoBloco()
+	b3, e := NovoBloco(topo, []Transacao{tx3}, cfg[0].ValidadorID, cfg[0].Carteira, time.Now().Unix())
+	if e != nil {
+		t.Fatal(e)
+	}
+	for i := 0; i < 3; i++ {
+		if _, e = nos[i].AvaliarProposta(b3); e != nil {
+			t.Fatal(e)
+		}
+	}
+	if e = nos[3].RecuperarPendencias(); e != nil {
+		t.Fatal(e)
+	}
+	if cfg[3].Cadeia.Estado().Saldo(alice.Endereco) != 175 {
+		t.Fatal("recuperação automática falhou")
+	}
+
 }

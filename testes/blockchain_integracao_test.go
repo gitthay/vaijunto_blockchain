@@ -57,6 +57,7 @@ func subirConsorcio4Empresas(t *testing.T) []*noConsorcioTeste {
 			Carteira:               carteiras[i],
 			Cadeia:                 bc,
 			TotalValidadores:       len(ids),
+			AlturaAtivacaoRodadas:  1,
 			ValidadoresAutorizados: validadores,
 		})
 		if err != nil {

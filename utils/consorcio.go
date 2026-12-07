@@ -134,8 +134,21 @@ func IniciarConsorcio(enderecoHTTP string, listaPeers string) {
 			}
 		}
 
+		// Todos os quatro nós devem usar a mesma altura de ativação.
+		var ativacaoRodadas uint64
+		if len(urlsPeers) > 0 {
+			ativacaoRodadas = 1
+			if raw := strings.TrimSpace(os.Getenv("VJ_RODADA_ATIVACAO")); raw != "" {
+				var err error
+				ativacaoRodadas, err = strconv.ParseUint(raw, 10, 64)
+				if err != nil || ativacaoRodadas == 0 {
+					panic("VJ_RODADA_ATIVACAO deve ser um índice positivo")
+				}
+			}
+		}
 		no, err := blockchain.NovoNoConsenso(blockchain.ConfigConsenso{
 			ValidadorID:            EmpresaAtualID,
+			AlturaAtivacaoRodadas:  ativacaoRodadas,
 			URLPropria:             ServidorAtualURL,
 			Carteira:               CarteiraValidador,
 			Cadeia:                 CadeiaLocal,
@@ -145,7 +158,7 @@ func IniciarConsorcio(enderecoHTTP string, listaPeers string) {
 			AutorizarTransacao:     autorizarConclusaoDistribuida,
 		})
 		if err != nil {
-			RegistrarLog("[ERRO CONSENSO] Falha ao inicializar nó de consenso: %v", err)
+			panic(err)
 		} else {
 			NoConsensoLocal = no
 			RegistrarLog("[CONSENSO] Nó %s iniciado (validadores=%d, quorum=%d)",
@@ -219,7 +232,7 @@ func loopHeartbeatERecovery() {
 	for range ticker.C {
 		verificarPeersHeartbeat()
 		if NoConsensoLocal != nil {
-			_, _ = NoConsensoLocal.SincronizarComPeers()
+			_ = NoConsensoLocal.RecuperarPendencias()
 		}
 		recuperarOperacoesEscrow()
 		reconciliarEscrowsCancelados()

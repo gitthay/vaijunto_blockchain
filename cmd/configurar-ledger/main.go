@@ -12,7 +12,11 @@ import (
 func main() {
 	empresasFlag := flag.String("empresas", "empresaA,empresaB,empresaC,empresaD", "IDs das empresas do consórcio separados por vírgula")
 	atualizarArquivos := flag.Bool("atualizar", true, "Atualiza automaticamente os arquivos ledger.env e .env")
+	ativacao := flag.Uint64("ativacao-rodadas", 1, "Altura comum de ativação do consenso por rodadas; 1 para rede nova")
 	flag.Parse()
+	if *ativacao == 0 {
+		panic("altura de ativação deve ser positiva")
+	}
 
 	var emissores []string
 	var validadores []string
@@ -36,8 +40,8 @@ func main() {
 		}
 	}
 
-	blocoEnv := fmt.Sprintf("VJ_LEDGER_LIDER_ID=%s\nVJ_LEDGER_LIDER_PUBLICA=%s\nVJ_LEDGER_LIDER_URL=http://%s:9081\nVJ_EMISSORES=%s\nVJ_VALIDADORES=%s\n",
-		liderID, publica, liderID, strings.Join(emissores, ","), strings.Join(validadores, ","))
+	blocoEnv := fmt.Sprintf("VJ_LEDGER_LIDER_ID=%s\nVJ_LEDGER_LIDER_PUBLICA=%s\nVJ_LEDGER_LIDER_URL=http://%s:9081\nVJ_EMISSORES=%s\nVJ_VALIDADORES=%s\nVJ_RODADA_ATIVACAO=%d\n",
+		liderID, publica, liderID, strings.Join(emissores, ","), strings.Join(validadores, ","), *ativacao)
 
 	if *atualizarArquivos {
 		if err := os.WriteFile("ledger.env", []byte(blocoEnv), 0644); err != nil {
