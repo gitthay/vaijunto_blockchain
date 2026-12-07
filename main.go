@@ -2,11 +2,14 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"log"
 	"net"
+	"time"
+	"vaiJunto/blockchain"
 
 	"vaiJunto/utils"
 )
@@ -378,8 +381,16 @@ func main() {
 		*urlPropria = "http://localhost" + *portaHTTP
 	}
 
-	if err := utils.ConfigurarInstancia(*empresaID, *urlPropria); err != nil {
-		log.Fatalf("Erro ao configurar instância %s: %v", *empresaID, err)
+	for {
+		err := utils.ConfigurarInstancia(*empresaID, *urlPropria, *peers)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, blockchain.ErrRecuperacaoAguardandoPeers) {
+			log.Fatalf("Erro ao configurar instância %s: %v", *empresaID, err)
+		}
+		log.Printf("[RECUPERAÇÃO] %s: histórico indisponível; aguardando pares sem aceitar operações", *empresaID)
+		time.Sleep(3 * time.Second)
 	}
 
 	// Inicia o Pool de Workers da Fila de Requisições TCP
