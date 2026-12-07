@@ -354,6 +354,11 @@ func SalvarCarona(novaCarona Carona) error {
 		return err
 	}
 
+	for _, c := range caronas {
+		if c.ID == novaCarona.ID {
+			return fmt.Errorf("identificador de carona já utilizado")
+		}
+	}
 	//Adiciona a nova carona à lista
 	caronas = append(caronas, novaCarona)
 
@@ -808,6 +813,23 @@ func CancelarCaronaMotorista(caronaID, motoristaID string, confirmouComPassageir
 
 // retorna quais passageiros compraram assentos na carona (locais + consulta REST às empresas parceiras)
 func ConsultarPassageirosCarona(caronaID, motoristaID string) ([]string, error) {
+	mu.Lock()
+	caronas, err := CarregarCaronas()
+	autorizado := false
+	for _, c := range caronas {
+		if c.ID == caronaID && c.MotoristaID == motoristaID {
+			autorizado = true
+			break
+		}
+	}
+	mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	if !autorizado {
+		return nil, fmt.Errorf("carona não pertence ao motorista autenticado")
+	}
+
 	sincronizarReservasComPeers()
 	passageirosRemotos := ConsultarPassageirosRemotosDaCarona(caronaID)
 

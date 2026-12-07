@@ -203,3 +203,12 @@ func ExibirIdentidadePublica(carteira *Carteira) {
 	}
 	fmt.Printf("\nChave pública (Ed25519): %s\nEndereço: %s\n\n", carteira.ChavePublica, carteira.Endereco)
 }
+
+// ExibirOperacaoPublica mostra a chave completa da carteira que assina a operação.
+// Não imprime o conteúdo da carteira, a senha, o desafio ou a chave privada.
+func ExibirOperacaoPublica(acao TipoAcao, carteira *Carteira) {
+	if carteira == nil {
+		return
+	}
+	fmt.Printf("\nOperação: %s\nChave pública (Ed25519): %s\nEndereço: %s\n", acao, carteira.ChavePublica, carteira.Endereco)
+}

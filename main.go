@@ -25,6 +25,7 @@ type TarefaRequisicao struct {
 type ResultadoRequisicao struct {
 	Resposta          utils.MensagemResposta
 	NovoUsuarioLogado string
+	TipoUsuario       utils.TipoUsuario
 }
 
 const (
@@ -274,6 +275,7 @@ func processarRequisicaoNaFila(req utils.MensagemRequisicao) ResultadoRequisicao
 		return ResultadoRequisicao{
 			Resposta:          utils.MensagemResposta{Sucesso: true, Mensagem: msg, Payload: payloadResp},
 			NovoUsuarioLogado: reqAuth.Email,
+			TipoUsuario:       reqAuth.Tipo,
 		}
 
 	default:
@@ -297,6 +299,8 @@ func gerenciarConexao(conexao net.Conn) {
 	utils.RegistrarLog("[CONEXAO] Novo cliente conectado de: %s", clienteAddr)
 
 	var usuarioLogadoNestaConexao string
+	var tipoLogado utils.TipoUsuario
+	var chaveLogada string
 
 	// Garante que se o cliente cair/desconectar, o login é liberado
 	defer func() {
@@ -339,16 +343,31 @@ func gerenciarConexao(conexao net.Conn) {
 			continue
 		}
 
+		var chaveRequisicao string
 		switch req.Acao {
 		case utils.AcaoAutenticar, utils.AcaoCadastrar:
-			// Cadastro e login precedem a sessão autenticada.
-		default:
-			if usuarioLogadoNestaConexao == "" || req.Usuario != usuarioLogadoNestaConexao {
-				if err := codificador.Encode(utils.MensagemResposta{Sucesso: false, Mensagem: "Autentique-se antes de operar a carteira."}); err != nil {
+			var prova utils.ProvaIdentidade
+			if json.Unmarshal(req.Payload, &prova) != nil || prova.Email != req.Usuario || prova.ChavePublica == "" {
+				if codificador.Encode(utils.MensagemResposta{Mensagem: "Identidade inválida."}) != nil {
 					return
 				}
 				continue
 			}
+			chaveRequisicao = prova.ChavePublica
+		default:
+			if usuarioLogadoNestaConexao == "" || req.Usuario != usuarioLogadoNestaConexao || !utils.AutorizarAcaoIdentidade(tipoLogado, req) {
+				if codificador.Encode(utils.MensagemResposta{Mensagem: "Autentique-se antes de operar a carteira ou verifique suas permissões."}) != nil {
+					return
+				}
+				continue
+			}
+			chaveRequisicao = chaveLogada
+		}
+		if err := utils.ConsumirOperacaoAssinada(chaveRequisicao, req); err != nil {
+			if codificador.Encode(utils.MensagemResposta{Mensagem: err.Error()}) != nil {
+				return
+			}
+			continue
 		}
 		// Enfileira a requisição no canal (Fila FIFO) e aguarda o Worker processar
 		filaRequisicoes <- TarefaRequisicao{
@@ -360,10 +379,16 @@ func gerenciarConexao(conexao net.Conn) {
 		resultado := <-canalResposta
 		if resultado.NovoUsuarioLogado != "" {
 			usuarioLogadoNestaConexao = resultado.NovoUsuarioLogado
+			tipoLogado = resultado.TipoUsuario
+			var prova utils.ProvaIdentidade
+			_ = json.Unmarshal(req.Payload, &prova)
+			chaveLogada = prova.ChavePublica
 		}
 
 		// Encode escreve o JSON completo (seguido de '\n') no socket
-		_ = codificador.Encode(resultado.Resposta)
+		if err := codificador.Encode(resultado.Resposta); err != nil {
+			return
+		}
 		utils.RegistrarLog("[RESPOSTA] Para: %s (Usuario: %s) | Acao: %s | Sucesso: %t | Msg: %s | Payload: %s",
 			clienteAddr, req.Usuario, req.Acao, resultado.Resposta.Sucesso, resultado.Resposta.Mensagem, string(resultado.Resposta.Payload))
 	}

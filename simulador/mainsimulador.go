@@ -47,12 +47,7 @@ func conectarECadastrar(addr, email, senha string, tipo utils.TipoUsuario) (*cli
 		enc:      json.NewEncoder(conn),
 	}
 
-	resp, err := c.enviar(utils.AcaoCadastrar, map[string]interface{}{
-		"email":         email,
-		"senha":         senha,
-		"tipo":          tipo,
-		"chave_publica": cart.ChavePublica,
-	})
+	resp, err := utils.AutenticarConexao(conn, utils.AcaoCadastrar, email, senha, tipo, cart)
 	if err != nil {
 		conn.Close()
 		return nil, err
@@ -79,18 +74,7 @@ func (c *clienteTCP) enviar(acao utils.TipoAcao, payload interface{}) (utils.Men
 		}
 		raw = b
 	}
-	if err := c.enc.Encode(utils.MensagemRequisicao{
-		Acao:    acao,
-		Usuario: c.email,
-		Payload: raw,
-	}); err != nil {
-		return utils.MensagemResposta{}, err
-	}
-	var resp utils.MensagemResposta
-	if err := c.dec.Decode(&resp); err != nil {
-		return utils.MensagemResposta{}, err
-	}
-	return resp, nil
+	return utils.EnviarOperacaoAssinada(c.conn, utils.MensagemRequisicao{Acao: acao, Usuario: c.email, Payload: raw}, c.carteira)
 }
 
 func (c *clienteTCP) saldo() (utils.RespostaSaldo, error) {
@@ -239,7 +223,7 @@ func main() {
 	}
 
 	c1, c2, c3 := "Origem_"+sufixo, "Meio1_"+sufixo, "Meio2_"+sufixo
-	c4 := "Destino_"+sufixo
+	c4 := "Destino_" + sufixo
 	publicar(motA, "CAR-SIM-A-"+sufixo, c1, c2, dataPassada, chegadaPassada.Add(-30*time.Minute), chegadaPassada.Add(-20*time.Minute), 40)
 	publicar(motB, "CAR-SIM-B-"+sufixo, c2, c3, dataPassada, chegadaPassada.Add(-20*time.Minute), chegadaPassada.Add(-10*time.Minute), 60)
 	publicar(motC, "CAR-SIM-C-"+sufixo, c3, c4, dataPassada, chegadaPassada.Add(-10*time.Minute), chegadaPassada, 80)

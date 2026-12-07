@@ -594,6 +594,8 @@ func buscarItinerariosNoGrafo(grafo GrafoCidades, origem, destino string) []Itin
 // ============================================================================
 
 type Requisicao2PCPrepare struct {
+	PlanoEscrow      *Reserva                `json:"plano_escrow,omitempty"`
+	TxEscrow         *ReferenciaEscrow       `json:"tx_escrow,omitempty"`
 	TransacaoID      string                  `json:"transacao_id"`
 	ReservaID        string                  `json:"reserva_id"`
 	PassageiroID     string                  `json:"passageiro_id"`

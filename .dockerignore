@@ -1,0 +1,17 @@
+.git/
+.idea/
+.vscode/
+
+dados/
+carteiras/
+
+.env
+ledger.env
+
+**/*.log
+**/validador_key.json
+**/*.votos.json
+**/*.rodadas.json
+**/*.adulterado.*
+
+*.zip
