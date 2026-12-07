@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 )
 
 // TipoTransacao identifica cada operação imutável registrada no livro-razão do consórcio.
@@ -212,8 +213,24 @@ func CriarBlocoGenesis() Bloco {
 	return b
 }
 
+// ToleranciaTimestamp limita a diferença entre o relógio do validador e a proposta.
+const ToleranciaTimestamp = 30 * time.Second
+
+// ValidarTimestampProposta verifica a atualidade antes de emitir um voto.
+// Blocos históricos não precisam estar próximos do horário atual.
+func (b Bloco) ValidarTimestampProposta(agora time.Time) error {
+	limite := int64(ToleranciaTimestamp / time.Second)
+	if b.Timestamp < agora.Unix()-limite || b.Timestamp > agora.Unix()+limite {
+		return fmt.Errorf("timestamp do bloco #%d fora da tolerância de %d segundos", b.Indice, limite)
+	}
+	return nil
+}
+
 // NovoBloco cria um bloco válido encadeado ao bloco anterior, assinado pelo nó proponente.
 func NovoBloco(anterior Bloco, transacoes []Transacao, proponenteID string, carteira *Carteira, timestamp int64) (Bloco, error) {
+	if timestamp < anterior.Timestamp {
+		return Bloco{}, errors.New("timestamp anterior ao último bloco")
+	}
 	if carteira == nil {
 		return Bloco{}, errors.New("carteira do validador proponente não pode ser nula")
 	}
@@ -306,6 +323,13 @@ func (b Bloco) ValidarEstrutura(anterior *Bloco) error {
 	}
 	if b.HashAnterior != anterior.Hash {
 		return fmt.Errorf("encadeamento quebrado no bloco #%d: hash_anterior não bate com o bloco #%d", b.Indice, anterior.Indice)
+	}
+
+	if b.Timestamp < anterior.Timestamp {
+		return fmt.Errorf("timestamp regressivo no bloco #%d", b.Indice)
+	}
+	if b.Timestamp > time.Now().Add(ToleranciaTimestamp).Unix() {
+		return fmt.Errorf("timestamp futuro inválido no bloco #%d", b.Indice)
 	}
 
 	// 1. Valida cada transação do bloco

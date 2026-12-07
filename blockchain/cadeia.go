@@ -110,7 +110,7 @@ func (bc *Blockchain) AdicionarBloco(bloco Bloco) error {
 
 	// Pré-validação na máquina de estado (somente leitura): se falhar, o bloco é rejeitado.
 	if bc.estado != nil {
-		if err := bc.estado.ValidarTransacoes(bloco.Transacoes); err != nil {
+		if err := bc.estado.ValidarBloco(bloco); err != nil {
 			return fmt.Errorf("bloco #%d rejeitado pela máquina de estado: %w", bloco.Indice, err)
 		}
 	}

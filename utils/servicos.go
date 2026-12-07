@@ -237,7 +237,10 @@ func ConfigurarInstancia(empresaID, servidorURL string) error {
 	// Toda empresa (inclusive "default") grava seus JSONs em dados/<empresa>/
 	{
 		pasta := filepath.Join("dados", EmpresaAtualID)
-		if err := os.MkdirAll(pasta, 0755); err != nil {
+		if err := os.MkdirAll(pasta, 0700); err != nil {
+			return err
+		}
+		if err := os.Chmod(pasta, 0700); err != nil {
 			return err
 		}
 		ArquivoCaronas = filepath.Join(pasta, "caronas.json")
@@ -271,14 +274,22 @@ func ConfigurarInstancia(empresaID, servidorURL string) error {
 	CadeiaLocal = cadeia
 
 	// Garante que os 3 arquivos JSON desta instância existam imediatamente ao subir o servidor
-	for _, arq := range []string{ArquivoCaronas, ArquivoReservas, ArquivoUsuarios} {
+	for _, arq := range []string{ArquivoCaronas, ArquivoReservas} {
 		if _, err := os.Stat(arq); os.IsNotExist(err) {
 			if err := os.WriteFile(arq, []byte("[]"), 0644); err != nil {
 				return err
 			}
 		}
 	}
-	return nil
+	if _, err := os.Stat(ArquivoUsuarios); os.IsNotExist(err) {
+		if err := salvarUsuarios([]Usuario{}); err != nil {
+			return err
+		}
+	}
+	if _, err := carregarUsuariosProtegidos(); err != nil {
+		return err
+	}
+	return recuperarRedoEscrow()
 }
 
 // lê todas as caronas salvas no arquivo JSON
@@ -429,7 +440,10 @@ func obterDetalheTrechoEmListaCaronas(caronas []Carona, caronaID, origem, destin
 // (assume que mu.Lock() já está adquirido pelo chamador)
 func SalvarOuAtualizarReservaLocalSemLock(r Reserva) error {
 	reservaFiltrada := FiltrarReservaParaArmazenamentoLocal(r)
-	reservas, _ := CarregarReservas()
+	reservas, err := CarregarReservas()
+	if err != nil {
+		return err
+	}
 
 	atualizou := false
 	for i := range reservas {
@@ -447,7 +461,7 @@ func SalvarOuAtualizarReservaLocalSemLock(r Reserva) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(ArquivoReservas, dadosReservas, 0644)
+	return gravarJSONDuravel(ArquivoReservas, json.RawMessage(dadosReservas))
 }
 
 // localiza, dentro dos trechos ORIGINAIS de uma carona, a sequência contínua de índices
@@ -505,6 +519,10 @@ func ListarReservasPassageiro(passageiroID string) ([]Reserva, error) {
 			if CadeiaLocal != nil && CadeiaLocal.Estado() != nil {
 				if x, ok := CadeiaLocal.Estado().Escrow(r.ID); ok {
 					copia.Status = "CONFIRMADA"
+					var op operacaoReserva
+					if reservaComEscrow(r.ID) && lerJSONDuravel(caminhoOperacao(r.ID), &op) == nil && op.Fase != "FINALIZADA" {
+						copia.Status = "PENDENTE"
+					}
 					if x.Concluido {
 						copia.Status = "CONCLUIDA"
 					}
@@ -522,6 +540,9 @@ func ListarReservasPassageiro(passageiroID string) ([]Reserva, error) {
 
 // remove a reserva e devolve os assentos para as caronas correspondentes (locais e remotas no consórcio via REST)
 func CancelarReserva(reservaID, passageiroID string) error {
+	if reservaComEscrow(reservaID) {
+		return fmt.Errorf("cancelamento financeiro exige transação assinada")
+	}
 	mu.Lock()
 
 	reservas, err := CarregarReservas()
@@ -687,6 +708,10 @@ func CancelarCaronaMotorista(caronaID, motoristaID string, confirmouComPassageir
 		return true, msg, nil
 	}
 
+	if err := verificarCancelamentoCaronaEscrow(caronaID, reservas); err != nil {
+		mu.Unlock()
+		return false, "", err
+	}
 	caronas[caronaIndex].Ativa = false
 
 	type acaoRemota struct {
@@ -817,17 +842,9 @@ func autenticarModo(email, senha string, tipo TipoUsuario, chavePublicaHex, modo
 	mu.Lock()
 	defer mu.Unlock()
 
-	var usuarios []Usuario
-
-	// Carrega os usuários existentes
-	if dados, err := os.ReadFile(ArquivoUsuarios); err == nil {
-		if len(dados) > 0 {
-			if err := json.Unmarshal(dados, &usuarios); err != nil {
-				return false, "Cadastro local inválido.", nil, err
-			}
-		}
-	} else if !os.IsNotExist(err) {
-		return false, "Não foi possível ler os usuários.", nil, err
+	usuarios, err := carregarUsuariosProtegidos()
+	if err != nil {
+		return false, "Não foi possível carregar os usuários.", nil, err
 	}
 
 	chavePublicaHex = strings.TrimSpace(chavePublicaHex)
@@ -849,21 +866,20 @@ func autenticarModo(email, senha string, tipo TipoUsuario, chavePublicaHex, modo
 			if modo != "legado" && usuarios[i].Tipo != tipo {
 				return false, "Tipo de conta incompatível.", nil, nil
 			}
-			if usuarios[i].Senha != senha {
+			if !verificarHashSenha(senha, usuarios[i].SenhaHash) {
 				return false, "Senha incorreta.", nil, nil
 			}
 			// Se o usuário já existe sem chave e agora enviou chave pública, vincula uma única vez
 			if usuarios[i].ChavePublica == "" && chavePublicaHex != "" {
 				usuarios[i].ChavePublica = chavePublicaHex
 				usuarios[i].Endereco = enderecoInformado
-				if dadosUsuarios, err := json.MarshalIndent(usuarios, "", "  "); err == nil {
-					_ = os.WriteFile(ArquivoUsuarios, dadosUsuarios, 0644)
+				if err := salvarUsuarios(usuarios); err != nil {
+					return false, "Erro ao vincular carteira.", nil, err
 				}
 			} else if usuarios[i].ChavePublica != "" && chavePublicaHex != "" && usuarios[i].ChavePublica != chavePublicaHex {
 				return false, "Chave pública não corresponde à identidade cadastrada para este usuário.", nil, nil
 			}
-			u := usuarios[i]
-			return true, "Autenticação realizada com sucesso!", &u, nil
+			return true, "Autenticação realizada com sucesso!", usuarioPublico(usuarios[i]), nil
 		}
 	}
 
@@ -871,25 +887,26 @@ func autenticarModo(email, senha string, tipo TipoUsuario, chavePublicaHex, modo
 		return false, "Conta não encontrada neste servidor. Escolha Criar conta.", nil, nil
 	}
 	// Cadastro explícito (ou compatibilidade de chamadas internas).
+	if strings.TrimSpace(senha) == "" {
+		return false, "Informe uma senha.", nil, nil
+	}
+	hash, err := gerarHashSenha(senha)
+	if err != nil {
+		return false, "Erro ao proteger senha.", nil, err
+	}
 	novoUsuario := Usuario{
 		Email:        email,
-		Senha:        senha,
+		SenhaHash:    hash,
 		Tipo:         tipo,
 		Endereco:     enderecoInformado,
 		ChavePublica: chavePublicaHex,
 	}
 
 	usuarios = append(usuarios, novoUsuario)
-	dadosUsuarios, err := json.MarshalIndent(usuarios, "", "  ")
-	if err != nil {
-		return false, "Erro ao processar dados do usuário.", nil, err
-	}
-
-	if err := os.WriteFile(ArquivoUsuarios, dadosUsuarios, 0644); err != nil {
+	if err := salvarUsuarios(usuarios); err != nil {
 		return false, "Erro ao salvar arquivo de usuários.", nil, err
 	}
-
-	return true, "Usuário cadastrado e autenticado com sucesso!", &novoUsuario, nil
+	return true, "Usuário cadastrado e autenticado com sucesso!", usuarioPublico(novoUsuario), nil
 }
 
 // ObterUsuarioPorEmail retorna os dados públicos/cadastro local de um usuário pelo e-mail.
@@ -897,21 +914,13 @@ func ObterUsuarioPorEmail(email string) (*Usuario, error) {
 	mu.Lock()
 	defer mu.Unlock()
 
-	if _, err := os.Stat(ArquivoUsuarios); os.IsNotExist(err) {
-		return nil, fmt.Errorf("usuário %s não encontrado", email)
-	}
-	dados, err := os.ReadFile(ArquivoUsuarios)
+	usuarios, err := carregarUsuariosProtegidos()
 	if err != nil {
-		return nil, err
-	}
-	var usuarios []Usuario
-	if err := json.Unmarshal(dados, &usuarios); err != nil {
 		return nil, err
 	}
 	for i := range usuarios {
 		if usuarios[i].Email == email {
-			u := usuarios[i]
-			return &u, nil
+			return usuarioPublico(usuarios[i]), nil
 		}
 	}
 	return nil, fmt.Errorf("usuário %s não encontrado", email)

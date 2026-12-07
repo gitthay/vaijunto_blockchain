@@ -66,6 +66,7 @@ type EnviarFunc func(req MensagemRequisicao) (MensagemResposta, bool)
 // As transações de transferência são assinadas aqui, no cliente: a chave privada nunca é enviada.
 func MenuTokens(email string, carteira *Carteira, enviar EnviarFunc, ler func(string) string) {
 	for {
+		ExibirIdentidadePublica(carteira)
 		fmt.Println("\n------------ CARTEIRA DE TOKENS ------------")
 		fmt.Println("1. Ver saldo")
 		fmt.Println("2. Recarregar tokens (criar moedas)")
@@ -193,4 +194,12 @@ func ChavePublicaCadastroSimulador(email string) string {
 		return ""
 	}
 	return c.ChavePublica
+}
+
+// ExibirIdentidadePublica apresenta somente os dados públicos da carteira ativa.
+func ExibirIdentidadePublica(carteira *Carteira) {
+	if carteira == nil {
+		return
+	}
+	fmt.Printf("\nChave pública (Ed25519): %s\nEndereço: %s\n\n", carteira.ChavePublica, carteira.Endereco)
 }

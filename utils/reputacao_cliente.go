@@ -41,6 +41,7 @@ func resolverAlvoEndereco(emailLogado, entrada string, enviar EnviarFunc) (strin
 // Toda operação é assinada localmente no cliente com a chave privada Ed25519.
 func MenuReputacao(email string, carteira *Carteira, enviar EnviarFunc, ler func(string) string) {
 	for {
+		ExibirIdentidadePublica(carteira)
 		fmt.Println("\n------------ REPUTAÇÃO PÚBLICA (BLOCKCHAIN) ------------")
 		fmt.Println("1. Avaliar participante de uma viagem concluída")
 		fmt.Println("2. Registrar ausência no embarque (no-show)")
@@ -166,6 +167,7 @@ func MenuReputacao(email string, carteira *Carteira, enviar EnviarFunc, ler func
 // ou qualquer itinerário/reserva diretamente pela cópia local da blockchain.
 func MenuAuditoria(email string, carteira *Carteira, enviar EnviarFunc, ler func(string) string) {
 	for {
+		ExibirIdentidadePublica(carteira)
 		fmt.Println("\n------------ AUDITORIA INDEPENDENTE (BLOCKCHAIN) ------------")
 		fmt.Println("1. Auditar usuário (saldo, reputação e histórico)")
 		fmt.Println("2. Auditar itinerário / reserva (escrow, pagamentos e ocorrências)")

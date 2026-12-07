@@ -161,6 +161,10 @@ func ReservarComTokens(email string, req ReservaComTokens) (*Reserva, error) {
 	if _, err = hex.DecodeString(p.ReservaID[4:]); err != nil {
 		return nil, err
 	}
+	var op operacaoReserva
+	if err := lerJSONDuravel(caminhoOperacao(p.ReservaID), &op); err == nil {
+		return coordenarEscrow(email, Itinerario{}, p.ReservaID, req.Transacao)
+	}
 	it, esperado, err := cotarTrechos(req.Itinerario, p.ReservaID)
 	if err != nil {
 		return nil, err
@@ -174,10 +178,5 @@ func ReservarComTokens(email string, req ReservaComTokens) (*Reserva, error) {
 	if err = CadeiaLocal.Estado().ValidarTransacao(req.Transacao); err != nil {
 		return nil, err
 	}
-	return coordenarReserva2PC(email, it, p.ReservaID, func() error {
-		muCadeia.Lock()
-		defer muCadeia.Unlock()
-		_, err := submeterTransacaoLocked(req.Transacao)
-		return err
-	})
+	return coordenarEscrow(email, it, p.ReservaID, req.Transacao)
 }

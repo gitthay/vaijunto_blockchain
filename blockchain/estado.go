@@ -396,6 +396,20 @@ func (e *Estado) ValidarTransacoes(txs []Transacao) error {
 	return nil
 }
 
+// ValidarBloco verifica o lote usando o mesmo timestamp da aplicação definitiva.
+func (e *Estado) ValidarBloco(b Bloco) error {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	v := novaVisao(e)
+	v.timestampBloco = b.Timestamp
+	for i, tx := range b.Transacoes {
+		if err := v.aplicar(tx); err != nil {
+			return fmt.Errorf("transação #%d (%s): %w", i, tx.ID, err)
+		}
+	}
+	return nil
+}
+
 // AplicarTransacao valida e aplica uma única transação de forma atômica.
 func (e *Estado) AplicarTransacao(tx Transacao) error {
 	e.mu.Lock()

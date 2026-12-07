@@ -221,6 +221,7 @@ func loopHeartbeatERecovery() {
 		if NoConsensoLocal != nil {
 			_, _ = NoConsensoLocal.SincronizarComPeers()
 		}
+		recuperarOperacoesEscrow()
 		reconciliarEscrowsCancelados()
 		limparTransacoesPreparedExpiradas()
 		sincronizarReservasComPeers()
@@ -637,6 +638,9 @@ const TimeoutLock2PC = 6 * time.Second
 // Se o último assento estiver bloqueado em PREPARED por outra transação de MENOR prioridade
 // segundo o Relógio Lógico de Lamport, preempciona a transação concorrente em memória.
 func ExecutarPrepareLocal(req Requisicao2PCPrepare) (bool, string) {
+	if reservaComEscrow(req.ReservaID) {
+		return prepararEscrowLocal(req)
+	}
 	AtualizarLamport(req.TimestampLamport)
 
 	mu.Lock()
@@ -792,6 +796,12 @@ func devolverAssentosDeTransacaoEmMemoria(caronas *[]Carona, tx Transacao2PC) {
 // ExecutarCommitLocal confirma definitivamente uma transação PREPARED (Fase 2 do 2PC)
 // e grava no reservas.json local os detalhes dos trechos deste servidor + referências dos demais servidores participantes.
 func ExecutarCommitLocal(transacaoID, reservaID string, reservaOpcional ...Reserva) (bool, string) {
+	if reservaComEscrow(reservaID) {
+		if transacaoID != reservaID || len(reservaOpcional) == 0 {
+			return false, "Dados da reserva obrigatórios"
+		}
+		return confirmarEscrowLocal(reservaID, reservaOpcional[0])
+	}
 	mu.Lock()
 	defer mu.Unlock()
 
@@ -857,6 +867,9 @@ func ExecutarCommitLocal(transacaoID, reservaID string, reservaOpcional ...Reser
 
 // ExecutarAbortLocal cancela uma transação PREPARED e devolve os assentos bloqueados (Fase 2 do 2PC)
 func ExecutarAbortLocal(transacaoID string) (bool, string) {
+	if reservaComEscrow(transacaoID) {
+		return abortarEscrowLocal(transacaoID, false)
+	}
 	mu.Lock()
 	defer mu.Unlock()
 
@@ -1353,6 +1366,9 @@ func sincronizarReservasComPeers() {
 
 	agora := time.Now()
 	for _, res := range reservas {
+		if reservaComEscrow(res.ID) {
+			continue
+		} // Ausência remota não decide cancelamento financeiro.
 		// Evita checar reserva recém-criada há menos de 1.5s que ainda possa estar finalizando fase de commit
 		if !res.DataCriacao.IsZero() && agora.Sub(res.DataCriacao) < 1500*time.Millisecond {
 			continue
@@ -1510,6 +1526,20 @@ func handlerLiberarAssentosReserva(w http.ResponseWriter, r *http.Request) {
 // LiberarAssentosLocais remove a reserva do reservas.json local e devolve +1 assento (AssentosLivre++)
 // no caronas.json local de forma estritamente idempotente (nunca incrementa duas vezes a mesma reserva).
 func LiberarAssentosLocais(reservaID string, trechos []ArestaTrecho) {
+	if reservaComEscrow(reservaID) {
+		if CadeiaLocal == nil {
+			return
+		}
+		x, ok := CadeiaLocal.Estado().Escrow(reservaID)
+		if !ok || !x.Cancelado {
+			return
+		}
+		var tx Transacao2PC
+		if err := lerJSONDuravel(caminhoParticipante(reservaID), &tx); err == nil {
+			abortarEscrowLocal(reservaID, true)
+			return
+		}
+	}
 	mu.Lock()
 	defer mu.Unlock()
 
@@ -1615,6 +1645,10 @@ func handlerNotificarCaronaCancelada(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
+		if atingida && reservaComEscrow(res.ID) {
+			novasReservas = append(novasReservas, res)
+			continue
+		}
 		if atingida {
 			reservasRemovidas = append(reservasRemovidas, res)
 			marcarReservaAbortadaEmMemoria(res.ID)

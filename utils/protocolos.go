@@ -99,16 +99,17 @@ const (
 
 type Usuario struct {
 	Email        string      `json:"email"`
-	Senha    string      `json:"senha"`
-	Tipo     TipoUsuario `json:"tipo"`
-	Endereco string      `json:"endereco,omitempty"`
+	Senha        string      `json:"senha,omitempty"` // apenas para migração de cadastros antigos
+	SenhaHash    string      `json:"senha_hash,omitempty"`
+	Tipo         TipoUsuario `json:"tipo"`
+	Endereco     string      `json:"endereco,omitempty"`
 	ChavePublica string      `json:"chave_publica,omitempty"`
 }
 
 // envelope de dados enviado pelo Cliente ao Servidor.
 type MensagemRequisicao struct {
-	Acao    TipoAcao `json:"acao"`
-	Usuario string   `json:"usuario"`
+	Acao    TipoAcao        `json:"acao"`
+	Usuario string          `json:"usuario"`
 	Payload json.RawMessage `json:"payload"`
 }
 

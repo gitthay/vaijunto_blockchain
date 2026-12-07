@@ -47,6 +47,7 @@ func lerTexto(rotulo string) string {
 // Se o servidor tiver caído, avisa claramente ao usuário e tenta reconectar automaticamente
 // caso o servidor já tenha voltado ao ar.
 func enviarRequisicaoTCP(conexao *net.Conn, serverAddr, email, senha string, req utils.MensagemRequisicao, buf []byte) (utils.MensagemResposta, bool) {
+	fmt.Printf("Operação: %s | Chave pública: %s\n", req.Acao, utils.ChavePublicaDoUsuario(email))
 	reqBytes, _ := json.Marshal(req)
 
 	if *conexao != nil {
@@ -254,6 +255,7 @@ func main() {
 			}
 			continue
 		}
+		utils.ExibirIdentidadePublica(carteira)
 		payload, _ := json.Marshal(map[string]interface{}{"email": email, "senha": senha, "chave_publica": carteira.ChavePublica, "tipo": utils.TipoPassageiro})
 		if err := json.NewEncoder(conexao).Encode(utils.MensagemRequisicao{Acao: acao, Usuario: email, Payload: payload}); err != nil {
 			utils.MensagemErro(err.Error())
@@ -287,6 +289,7 @@ func main() {
 		primeiraExibicao = false
 		limparTela()
 		utils.ExibirCabecalho("Menu principal")
+		utils.ExibirIdentidadePublica(carteira)
 		fmt.Println("1. Buscar/Reservar Caronas")
 		fmt.Println("2. Minhas Reservas")
 		fmt.Println("3. Cancelar Reserva")
@@ -300,6 +303,7 @@ func main() {
 		opcao := lerTexto("Escolha uma opção: ")
 
 		limparTela()
+		utils.ExibirIdentidadePublica(carteira)
 		switch opcao {
 		case "1":
 			utils.ExibirCabecalho("Buscar itinerários")

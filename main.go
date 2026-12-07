@@ -337,7 +337,9 @@ func gerenciarConexao(conexao net.Conn) {
 		}
 
 		switch req.Acao {
-		case utils.AcaoCancelarReserva, utils.AcaoConcluirViagem, utils.AcaoCotarReserva, utils.AcaoReservarTrecho, utils.AcaoSaldoTokens, utils.AcaoRecarregarTokens, utils.AcaoTransferirTokens, utils.AcaoConsultarEndereco:
+		case utils.AcaoAutenticar, utils.AcaoCadastrar:
+			// Cadastro e login precedem a sessão autenticada.
+		default:
 			if usuarioLogadoNestaConexao == "" || req.Usuario != usuarioLogadoNestaConexao {
 				if err := codificador.Encode(utils.MensagemResposta{Sucesso: false, Mensagem: "Autentique-se antes de operar a carteira."}); err != nil {
 					return

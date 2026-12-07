@@ -15,17 +15,17 @@ import (
 
 // Erros sentinela do protocolo de consenso distribuído.
 var (
-	ErrQuorumNaoAtingido       = errors.New("quórum mínimo de validadores não atingido")
-	ErrValidadorNaoAutorizado  = errors.New("validador não autorizado no consórcio")
-	ErrPropostaRejeitada       = errors.New("bloco proposto rejeitado na validação")
-	ErrCadeiaAdulterada        = errors.New("cadeia adulterada ou sem quórum válido")
-	ErrSemTransacoesParaBloco  = errors.New("nenhuma transação informada para compor o bloco")
+	ErrQuorumNaoAtingido      = errors.New("quórum mínimo de validadores não atingido")
+	ErrValidadorNaoAutorizado = errors.New("validador não autorizado no consórcio")
+	ErrPropostaRejeitada      = errors.New("bloco proposto rejeitado na validação")
+	ErrCadeiaAdulterada       = errors.New("cadeia adulterada ou sem quórum válido")
+	ErrSemTransacoesParaBloco = errors.New("nenhuma transação informada para compor o bloco")
 )
 
 // ConfigConsenso define os parâmetros de um nó validador no consórcio permissionado.
 type ConfigConsenso struct {
 	ValidadorID            string
-	URLPropria             string                // URL HTTP deste nó (habilita rodízio determinístico de proponente por altura com failover)
+	URLPropria             string // URL HTTP deste nó (habilita rodízio determinístico de proponente por altura com failover)
 	Carteira               *Carteira
 	Cadeia                 *Blockchain
 	Peers                  []string              // URLs HTTP dos demais nós do consórcio
@@ -294,17 +294,21 @@ func (n *NoConsenso) proporLocalmente(transacoes []Transacao) (Bloco, error) {
 
 	// 2. Valida na máquina de estados e monta bloco candidato sob lock curto (sem I/O de rede)
 	n.mu.Lock()
-	if est := n.cadeia.Estado(); est != nil {
-		if err := est.ValidarTransacoes(transacoes); err != nil {
-			n.mu.Unlock()
-			return Bloco{}, fmt.Errorf("%w: %v", ErrPropostaRejeitada, err)
-		}
-	}
 	topo := n.cadeia.UltimoBloco()
 	bloco, err := NovoBloco(topo, transacoes, n.validadorID, n.carteira, time.Now().Unix())
 	if err != nil {
 		n.mu.Unlock()
 		return Bloco{}, fmt.Errorf("%w: %v", ErrPropostaRejeitada, err)
+	}
+	if err := bloco.ValidarTimestampProposta(time.Now()); err != nil {
+		n.mu.Unlock()
+		return Bloco{}, fmt.Errorf("%w: %v", ErrPropostaRejeitada, err)
+	}
+	if est := n.cadeia.Estado(); est != nil {
+		if err := est.ValidarBloco(bloco); err != nil {
+			n.mu.Unlock()
+			return Bloco{}, fmt.Errorf("%w: %v", ErrPropostaRejeitada, err)
+		}
 	}
 	// Regra estrita de segurança BFT: um validador NUNCA vota em dois hashes distintos na mesma altura
 	if hashVotado, jaVotou := n.votosEmitidos[bloco.Indice]; jaVotou && hashVotado != bloco.Hash {
@@ -378,8 +382,11 @@ func (n *NoConsenso) AvaliarProposta(bloco Bloco) (VotoValidador, error) {
 		return VotoValidador{}, fmt.Errorf("%w: %v", ErrPropostaRejeitada, err)
 	}
 
+	if err := bloco.ValidarTimestampProposta(time.Now()); err != nil {
+		return VotoValidador{}, fmt.Errorf("%w: %v", ErrPropostaRejeitada, err)
+	}
 	if est := n.cadeia.Estado(); est != nil {
-		if err := est.ValidarTransacoes(bloco.Transacoes); err != nil {
+		if err := est.ValidarBloco(bloco); err != nil {
 			return VotoValidador{}, fmt.Errorf("%w: %v", ErrPropostaRejeitada, err)
 		}
 	}
