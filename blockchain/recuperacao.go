@@ -1,0 +1,215 @@
+package blockchain
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"sync"
+)
+
+// O registro de voto é gravado antes de devolver a assinatura ao proponente.
+func (n *NoConsenso) carregarVotos() error {
+	dados, err := os.ReadFile(n.cadeia.caminhoArquivo + ".votos.json")
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if err = json.Unmarshal(dados, &n.propostasVotadas); err != nil {
+		return fmt.Errorf("registro de votos inválido: %w", err)
+	}
+	if n.propostasVotadas == nil {
+		return errors.New("registro de votos nulo")
+	}
+	for i, b := range n.propostasVotadas {
+		if i != b.Indice {
+			return errors.New("índice de voto inválido")
+		}
+		h, e := b.CalcularHash()
+		if e != nil || h != b.Hash {
+			return errors.New("hash do voto inválido")
+		}
+		if !n.temVotoProprio(b) {
+			return errors.New("registro de voto sem assinatura do validador local")
+		}
+		n.votosEmitidos[i] = b.Hash
+	}
+	return nil
+}
+
+// Chamado com n.mu adquirido. Nunca substitui um voto por outro hash.
+func (n *NoConsenso) persistirVoto(b Bloco) error {
+	if h, ok := n.votosEmitidos[b.Indice]; ok {
+		if h != b.Hash {
+			return ErrPropostaRejeitada
+		}
+		return nil
+	}
+	// Preserva apenas votos válidos e distintos, inclusive a assinatura local.
+	votos := []VotoValidador{}
+	vistos := map[string]bool{}
+	for _, v := range b.Votos {
+		if !vistos[v.Endereco] && n.verificarValidadorAutorizado(v.Endereco, v.ChavePublica) == nil && ValidarIdentidadeAssinada(v.Endereco, v.ChavePublica, []byte(b.Hash), v.Assinatura) == nil {
+			votos = append(votos, v)
+			vistos[v.Endereco] = true
+		}
+	}
+	if !vistos[n.carteira.Endereco] {
+		v, err := b.AssinarVoto(n.validadorID, n.carteira)
+		if err != nil {
+			return err
+		}
+		votos = append(votos, v)
+	}
+	b.Votos = votos
+	n.propostasVotadas[b.Indice] = b
+	dados, err := json.Marshal(n.propostasVotadas)
+	if err == nil {
+		err = gravarVotos(n.cadeia.caminhoArquivo+".votos.json", dados)
+	}
+	if err != nil {
+		delete(n.propostasVotadas, b.Indice)
+		return err
+	}
+	n.votosEmitidos[b.Indice] = b.Hash
+	return nil
+}
+func gravarVotos(path string, dados []byte) error {
+	f, e := os.OpenFile(path+".tmp", os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
+	if e != nil {
+		return e
+	}
+	defer os.Remove(path + ".tmp")
+	_, e = f.Write(dados)
+	if e == nil {
+		e = f.Sync()
+	}
+	c := f.Close()
+	if e == nil {
+		e = c
+	}
+	if e != nil {
+		return e
+	}
+	return os.Rename(path+".tmp", path)
+}
+func mesmasTransacoes(a, b []Transacao) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].ID != b[i].ID {
+			return false
+		}
+	}
+	return true
+}
+func (n *NoConsenso) blocoDasTransacoes(txs []Transacao) (Bloco, bool) {
+	for _, b := range n.cadeia.ObterBlocos() {
+		if mesmasTransacoes(b.Transacoes, txs) {
+			return b, true
+		}
+	}
+	return Bloco{}, false
+}
+
+// Pré-checagem apenas de disponibilidade; não substitui o quórum assinado.
+func (n *NoConsenso) quorumDisponivel() bool {
+	n.mu.Lock()
+	peers := append([]string(nil), n.peers...)
+	n.mu.Unlock()
+	vistos := map[string]bool{n.carteira.Endereco: true}
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for _, p := range peers {
+		wg.Add(1)
+		go func(url string) {
+			defer wg.Done()
+			r, e := n.clienteHTTP.Get(url + "/api/blockchain/identidade")
+			if e != nil {
+				return
+			}
+			defer r.Body.Close()
+			var id IdentidadeNo
+			if r.StatusCode != http.StatusOK || json.NewDecoder(r.Body).Decode(&id) != nil || n.verificarValidadorAutorizado(id.Endereco, id.ChavePublica) != nil {
+				return
+			}
+			mu.Lock()
+			vistos[id.Endereco] = true
+			mu.Unlock()
+		}(p)
+	}
+	wg.Wait()
+	return len(vistos) >= n.Quorum()
+}
+
+func (n *NoConsenso) temVotoProprio(b Bloco) bool {
+	for _, v := range b.Votos {
+		if v.Endereco == n.carteira.Endereco && v.ChavePublica == n.carteira.ChavePublica && ValidarIdentidadeAssinada(v.Endereco, v.ChavePublica, []byte(b.Hash), v.Assinatura) == nil {
+			return true
+		}
+	}
+	return false
+}
+
+// Compartilha apenas o candidato pendente na próxima altura, com votos assinados.
+func (n *NoConsenso) handlerPendente(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "método inválido", 405)
+		return
+	}
+	n.mu.Lock()
+	b, ok := n.propostasVotadas[n.cadeia.UltimoBloco().Indice+1]
+	n.mu.Unlock()
+	if !ok {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(b)
+}
+
+// Não desbloqueia votos conflitantes: se há mais de um hash, falha com segurança.
+func (n *NoConsenso) buscarPropostaPendente(topo Bloco) (*Bloco, error) {
+	n.mu.Lock()
+	peers := append([]string(nil), n.peers...)
+	local, ok := n.propostasVotadas[topo.Indice+1]
+	n.mu.Unlock()
+	var melhor *Bloco
+	if ok {
+		melhor = &local
+	}
+	candidatos := make(chan Bloco, len(peers))
+	var wg sync.WaitGroup
+	for _, p := range peers {
+		wg.Add(1)
+		go func(url string) {
+			defer wg.Done()
+			r, e := n.clienteHTTP.Get(url + "/api/blockchain/pendente")
+			if e != nil {
+				return
+			}
+			defer r.Body.Close()
+			var b Bloco
+			if r.StatusCode != 200 || json.NewDecoder(r.Body).Decode(&b) != nil || b.ValidarEstrutura(&topo) != nil || n.verificarValidadorAutorizado(b.ProponenteEndereco, b.ProponentePubKey) != nil {
+				return
+			}
+			candidatos <- b
+		}(p)
+	}
+	wg.Wait()
+	close(candidatos)
+	for b := range candidatos {
+		if melhor != nil && melhor.Hash != b.Hash {
+			return nil, fmt.Errorf("%w: propostas conflitantes na mesma altura", ErrPropostaRejeitada)
+		}
+		if melhor == nil {
+			c := b
+			melhor = &c
+		}
+	}
+	return melhor, nil
+}

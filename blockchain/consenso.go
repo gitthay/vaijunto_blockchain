@@ -58,6 +58,7 @@ type NoConsenso struct {
 	totalValidadores       int
 	validadoresAutorizados map[string]string
 	autorizarTransacao     func(Transacao) error
+	propostasVotadas       map[uint64]Bloco
 	votosEmitidos          map[uint64]string // indice -> hash votado (IMUTÁVEL: impede equivocação/voto duplo BFT)
 	clienteHTTP            *http.Client
 }
@@ -118,7 +119,7 @@ func NovoNoConsenso(cfg ConfigConsenso) (*NoConsenso, error) {
 		timeout = 3 * time.Second
 	}
 
-	return &NoConsenso{
+	no := &NoConsenso{
 		validadorID:            cfg.ValidadorID,
 		urlPropria:             strings.TrimRight(strings.TrimSpace(cfg.URLPropria), "/"),
 		carteira:               cfg.Carteira,
@@ -128,8 +129,13 @@ func NovoNoConsenso(cfg ConfigConsenso) (*NoConsenso, error) {
 		validadoresAutorizados: autorizados,
 		autorizarTransacao:     cfg.AutorizarTransacao,
 		votosEmitidos:          make(map[uint64]string),
+		propostasVotadas:       make(map[uint64]Bloco),
 		clienteHTTP:            &http.Client{Timeout: timeout},
-	}, nil
+	}
+	if err := no.carregarVotos(); err != nil {
+		return nil, err
+	}
+	return no, nil
 }
 
 // DefinirURLPropria define a URL HTTP deste nó (para rodízio determinístico de proponente por altura).
@@ -253,7 +259,20 @@ func (n *NoConsenso) ProporEConfirmarBloco(transacoes []Transacao) (Bloco, error
 				return Bloco{}, err
 			}
 			// Garante que a cadeia local já refletiu o bloco recém-confirmado
-			_ = n.ReceberBlocoConfirmado(bloco)
+			if !mesmasTransacoes(bloco.Transacoes, transacoes) {
+				return Bloco{}, ErrPropostaRejeitada
+			}
+			if err := n.ValidarQuorumBloco(bloco); err != nil {
+				return Bloco{}, err
+			}
+			if err := n.ReceberBlocoConfirmado(bloco); err != nil {
+				if _, syncErr := n.SincronizarComPeers(); syncErr != nil {
+					return Bloco{}, syncErr
+				}
+				if err = n.ReceberBlocoConfirmado(bloco); err != nil {
+					return Bloco{}, err
+				}
+			}
 			return bloco, nil
 		}
 	}
@@ -292,17 +311,62 @@ func (n *NoConsenso) proporLocalmente(transacoes []Transacao) (Bloco, error) {
 		}
 	}
 
+	for _, tx := range transacoes {
+		if err := tx.ValidarAssinatura(); err != nil {
+			return Bloco{}, err
+		}
+	}
+	// Antes de emitir qualquer voto, sincroniza e verifica disponibilidade de quórum.
+	if _, err := n.SincronizarComPeers(); err != nil {
+		return Bloco{}, err
+	}
+	if b, ok := n.blocoDasTransacoes(transacoes); ok {
+		if err := n.ValidarQuorumBloco(b); err != nil {
+			return Bloco{}, err
+		}
+		return b, nil
+	}
+	if !n.quorumDisponivel() {
+		return Bloco{}, ErrQuorumNaoAtingido
+	}
+
+	// Um novo proponente pode retomar uma proposta já votada por outro nó.
+	topoConsultado := n.cadeia.UltimoBloco()
+	remota, errBusca := n.buscarPropostaPendente(topoConsultado)
+	if errBusca != nil {
+		return Bloco{}, errBusca
+	}
+
 	// 2. Valida na máquina de estados e monta bloco candidato sob lock curto (sem I/O de rede)
 	n.mu.Lock()
 	topo := n.cadeia.UltimoBloco()
-	bloco, err := NovoBloco(topo, transacoes, n.validadorID, n.carteira, time.Now().Unix())
+	bloco, existe := n.propostasVotadas[topo.Indice+1]
+	var err error
+	if !existe && remota != nil && remota.Indice == topo.Indice+1 && remota.HashAnterior == topo.Hash {
+		bloco = *remota
+	}
+	if !existe && bloco.Hash == "" {
+		bloco, err = NovoBloco(topo, transacoes, n.validadorID, n.carteira, time.Now().Unix())
+	}
+	if err == nil && !mesmasTransacoes(bloco.Transacoes, transacoes) {
+		n.mu.Unlock()
+		return Bloco{}, fmt.Errorf("%w: proposta pendente; reenvie as mesmas transações", ErrPropostaRejeitada)
+	}
 	if err != nil {
 		n.mu.Unlock()
 		return Bloco{}, fmt.Errorf("%w: %v", ErrPropostaRejeitada, err)
 	}
-	if err := bloco.ValidarTimestampProposta(time.Now()); err != nil {
+	if err := bloco.ValidarTimestampProposta(time.Now()); err != nil && !existe {
 		n.mu.Unlock()
 		return Bloco{}, fmt.Errorf("%w: %v", ErrPropostaRejeitada, err)
+	}
+	if err := n.verificarValidadorAutorizado(bloco.ProponenteEndereco, bloco.ProponentePubKey); err != nil {
+		n.mu.Unlock()
+		return Bloco{}, err
+	}
+	if err := bloco.ValidarEstrutura(&topo); err != nil {
+		n.mu.Unlock()
+		return Bloco{}, err
 	}
 	if est := n.cadeia.Estado(); est != nil {
 		if err := est.ValidarBloco(bloco); err != nil {
@@ -315,12 +379,26 @@ func (n *NoConsenso) proporLocalmente(transacoes []Transacao) (Bloco, error) {
 		n.mu.Unlock()
 		return Bloco{}, fmt.Errorf("%w: validador já votou em outro bloco na altura #%d", ErrPropostaRejeitada, bloco.Indice)
 	}
-	n.votosEmitidos[bloco.Indice] = bloco.Hash
+	if err := n.persistirVoto(bloco); err != nil {
+		n.mu.Unlock()
+		return Bloco{}, err
+	}
 	n.mu.Unlock()
 
 	// 3. Solicita votos assinados aos pares em paralelo (SEM segurar n.mu -> zero deadlock!)
 	votosColetados := n.coletarVotosPeers(bloco)
-	vistos := map[string]bool{n.carteira.Endereco: true}
+	vistos := map[string]bool{}
+	for _, v := range bloco.Votos {
+		vistos[v.Endereco] = true
+	}
+	if !vistos[n.carteira.Endereco] {
+		v, e := bloco.AssinarVoto(n.validadorID, n.carteira)
+		if e != nil {
+			return Bloco{}, e
+		}
+		bloco.Votos = append(bloco.Votos, v)
+		vistos[v.Endereco] = true
+	}
 	for _, voto := range votosColetados {
 		if vistos[voto.Endereco] {
 			continue
@@ -341,9 +419,7 @@ func (n *NoConsenso) proporLocalmente(transacoes []Transacao) (Bloco, error) {
 	}
 
 	// 5. Persiste localmente sob lock curto
-	n.mu.Lock()
-	err = n.cadeia.AdicionarBloco(bloco)
-	n.mu.Unlock()
+	err = n.ReceberBlocoConfirmado(bloco)
 	if err != nil {
 		return Bloco{}, err
 	}
@@ -382,7 +458,7 @@ func (n *NoConsenso) AvaliarProposta(bloco Bloco) (VotoValidador, error) {
 		return VotoValidador{}, fmt.Errorf("%w: %v", ErrPropostaRejeitada, err)
 	}
 
-	if err := bloco.ValidarTimestampProposta(time.Now()); err != nil {
+	if err := bloco.ValidarTimestampProposta(time.Now()); err != nil && n.votosEmitidos[bloco.Indice] != bloco.Hash {
 		return VotoValidador{}, fmt.Errorf("%w: %v", ErrPropostaRejeitada, err)
 	}
 	if est := n.cadeia.Estado(); est != nil {
@@ -395,7 +471,9 @@ func (n *NoConsenso) AvaliarProposta(bloco Bloco) (VotoValidador, error) {
 	if err != nil {
 		return VotoValidador{}, err
 	}
-	n.votosEmitidos[bloco.Indice] = bloco.Hash
+	if err := n.persistirVoto(bloco); err != nil {
+		return VotoValidador{}, err
+	}
 	return voto, nil
 }
 
@@ -452,6 +530,17 @@ func (n *NoConsenso) SincronizarComPeers() (bool, error) {
 		return false, nil
 	}
 
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	local := n.cadeia.ObterBlocos()
+	if len(melhorCadeia) <= len(local) {
+		return false, nil
+	}
+	for i, b := range local {
+		if b.Hash != melhorCadeia[i].Hash {
+			return false, ErrCadeiaAdulterada
+		}
+	}
 	if err := n.cadeia.SubstituirCadeia(melhorCadeia); err != nil {
 		return false, err
 	}
@@ -465,6 +554,7 @@ func (n *NoConsenso) SincronizarComPeers() (bool, error) {
 // RegistrarRotasHTTP acopla os endpoints REST da blockchain ao mux do servidor da empresa.
 func (n *NoConsenso) RegistrarRotasHTTP(mux *http.ServeMux) {
 	mux.HandleFunc("/api/blockchain/identidade", n.handlerIdentidade)
+	mux.HandleFunc("/api/blockchain/pendente", n.handlerPendente)
 	mux.HandleFunc("/api/blockchain/submeter", n.handlerSubmeter)
 	mux.HandleFunc("/api/blockchain/propor", n.handlerPropor)
 	mux.HandleFunc("/api/blockchain/confirmar", n.handlerConfirmar)
