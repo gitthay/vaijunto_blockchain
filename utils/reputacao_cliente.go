@@ -10,31 +10,110 @@ import (
 	"vaiJunto/blockchain"
 )
 
-// resolverAlvoEndereco aceita um endereço VJ-... diretamente ou consulta o e-mail no consórcio.
-func resolverAlvoEndereco(emailLogado, entrada string, enviar EnviarFunc) (string, bool) {
-	entrada = strings.TrimSpace(entrada)
-	if entrada == "" || entrada == "0" {
-		return "", false
-	}
-	if strings.HasPrefix(entrada, blockchain.PrefixoEndereco) {
-		return entrada, true
-	}
-	payload, _ := json.Marshal(PayloadConsultarEndereco{Email: entrada})
-	resp, ok := enviar(MensagemRequisicao{Acao: AcaoConsultarEndereco, Usuario: emailLogado, Payload: payload})
+// ConsultarCatalogoLedger busca na blockchain local (e best-effort nos peers)
+// os escrows/reservas e usuários conhecidos para seleção por índice nos menus.
+func ConsultarCatalogoLedger(email string, enviar EnviarFunc) (CatalogoLedger, bool) {
+	resp, ok := enviar(MensagemRequisicao{Acao: AcaoListarCatalogoLedger, Usuario: email})
 	if !ok {
-		return "", false
+		return CatalogoLedger{}, false
 	}
 	if !resp.Sucesso {
 		fmt.Println("\n[ERRO]:", resp.Mensagem)
-		return "", false
+		return CatalogoLedger{}, false
 	}
-	var re RespostaEndereco
-	if err := json.Unmarshal(resp.Payload, &re); err != nil || re.Endereco == "" {
-		fmt.Println("\n[ERRO]: resposta de endereço inválida.")
-		return "", false
+	var cat CatalogoLedger
+	if err := json.Unmarshal(resp.Payload, &cat); err != nil {
+		fmt.Println("\n[ERRO]: resposta do catálogo inválida.")
+		return CatalogoLedger{}, false
 	}
-	fmt.Println("Endereço resolvido:", re.Endereco)
-	return re.Endereco, true
+	return cat, true
+}
+
+func formatarParticipanteCatalogo(p ParticipanteCatalogo, meuEndereco string) string {
+	endCurto := p.Endereco
+	if len(endCurto) > 18 {
+		endCurto = endCurto[:18] + "..."
+	}
+	ident := endCurto
+	if p.Email != "" {
+		ident = fmt.Sprintf("%s (%s)", p.Email, endCurto)
+	}
+	if p.Papel != "" {
+		ident = fmt.Sprintf("%s: %s", p.Papel, ident)
+	}
+	if meuEndereco != "" && p.Endereco == meuEndereco {
+		ident += " [Você]"
+	}
+	return ident
+}
+
+func selecionarIndiceMenu(total int, rotulo string, ler func(string) string) (int, bool) {
+	for {
+		entrada := strings.TrimSpace(ler(rotulo))
+		if entrada == "" || entrada == "0" {
+			return -1, false
+		}
+		num, err := strconv.Atoi(entrada)
+		if err != nil || num < 1 || num > total {
+			fmt.Printf("[ERRO]: informe um número entre 1 e %d (ou 0 para voltar).\n", total)
+			continue
+		}
+		return num - 1, true
+	}
+}
+
+func imprimirLinhaEscrowCatalogo(indice int, e EscrowCatalogo) {
+	extra := ""
+	if e.HorarioPartida > 0 {
+		extra = " | Partida: " + time.Unix(e.HorarioPartida, 0).Format("02/01/2006 15:04")
+	}
+	fmt.Printf("[%d] %s | Status: %s | Valor: %d tokens%s\n", indice, e.ReservaID, e.Status, e.ValorTotal, extra)
+}
+
+func selecionarEscrowEParticipante(cat CatalogoLedger, filtro func(EscrowCatalogo) bool, msgVazio string, ler func(string) string) (string, string, bool) {
+	var elegiveis []EscrowCatalogo
+	for _, e := range cat.Escrows {
+		if filtro(e) {
+			elegiveis = append(elegiveis, e)
+		}
+	}
+	if len(elegiveis) == 0 {
+		fmt.Println("\n[AVISO]:", msgVazio)
+		return "", "", false
+	}
+
+	fmt.Println("\nViagens disponíveis:")
+	for i, e := range elegiveis {
+		imprimirLinhaEscrowCatalogo(i+1, e)
+	}
+	fmt.Println("[0] Voltar")
+	idxEscrow, ok := selecionarIndiceMenu(len(elegiveis), "Escolha o número da viagem (0 para voltar): ", ler)
+	if !ok {
+		return "", "", false
+	}
+	escolhido := elegiveis[idxEscrow]
+
+	var alvos []ParticipanteCatalogo
+	for _, p := range escolhido.Participantes {
+		if p.Endereco != cat.MeuEndereco {
+			alvos = append(alvos, p)
+		}
+	}
+	if len(alvos) == 0 {
+		fmt.Println("\n[AVISO]: nenhum outro participante encontrado nesta viagem.")
+		return "", "", false
+	}
+
+	fmt.Println("\nParticipantes desta viagem:")
+	for i, p := range alvos {
+		fmt.Printf("[%d] %s\n", i+1, formatarParticipanteCatalogo(p, cat.MeuEndereco))
+	}
+	fmt.Println("[0] Voltar")
+	idxAlvo, ok := selecionarIndiceMenu(len(alvos), "Escolha o número do participante (0 para voltar): ", ler)
+	if !ok {
+		return "", "", false
+	}
+	return escolhido.ReservaID, alvos[idxAlvo].Endereco, true
 }
 
 // MenuReputacao exibe o submenu de reputação pública (avaliação, ausência, denúncia e consulta própria).
@@ -52,12 +131,13 @@ func MenuReputacao(email string, carteira *Carteira, enviar EnviarFunc, ler func
 
 		switch ler("Escolha uma opção: ") {
 		case "1":
-			reservaID := ler("ID da Reserva concluída (0 para voltar): ")
-			if reservaID == "" || reservaID == "0" {
+			cat, ok := ConsultarCatalogoLedger(email, enviar)
+			if !ok {
 				continue
 			}
-			alvoInput := ler("E-mail ou endereço VJ-... do participante avaliado (0 para voltar): ")
-			alvo, ok := resolverAlvoEndereco(email, alvoInput, enviar)
+			reservaID, alvo, ok := selecionarEscrowEParticipante(cat, func(e EscrowCatalogo) bool {
+				return e.EuParticipo && e.Concluido
+			}, "Você ainda não possui viagens concluídas para avaliar.", ler)
 			if !ok {
 				continue
 			}
@@ -89,12 +169,13 @@ func MenuReputacao(email string, carteira *Carteira, enviar EnviarFunc, ler func
 			}
 
 		case "2":
-			reservaID := ler("ID da Reserva (0 para voltar): ")
-			if reservaID == "" || reservaID == "0" {
+			cat, ok := ConsultarCatalogoLedger(email, enviar)
+			if !ok {
 				continue
 			}
-			ausenteInput := ler("E-mail ou endereço VJ-... de quem faltou no embarque (0 para voltar): ")
-			ausente, ok := resolverAlvoEndereco(email, ausenteInput, enviar)
+			reservaID, ausente, ok := selecionarEscrowEParticipante(cat, func(e EscrowCatalogo) bool {
+				return e.EuParticipo && !e.Cancelado
+			}, "Você não possui viagens elegíveis para registrar ausência.", ler)
 			if !ok {
 				continue
 			}
@@ -119,12 +200,13 @@ func MenuReputacao(email string, carteira *Carteira, enviar EnviarFunc, ler func
 			}
 
 		case "3":
-			reservaID := ler("ID da Reserva (0 para voltar): ")
-			if reservaID == "" || reservaID == "0" {
+			cat, ok := ConsultarCatalogoLedger(email, enviar)
+			if !ok {
 				continue
 			}
-			acusadoInput := ler("E-mail ou endereço VJ-... do denunciado (0 para voltar): ")
-			acusado, ok := resolverAlvoEndereco(email, acusadoInput, enviar)
+			reservaID, acusado, ok := selecionarEscrowEParticipante(cat, func(e EscrowCatalogo) bool {
+				return e.EuParticipo
+			}, "Você não possui viagens registradas para denunciar.", ler)
 			if !ok {
 				continue
 			}
@@ -176,21 +258,44 @@ func MenuAuditoria(email string, carteira *Carteira, enviar EnviarFunc, ler func
 
 		switch ler("Escolha uma opção: ") {
 		case "1":
-			alvo := ler("Endereço VJ-... ou e-mail (vazio = você mesmo, 0 para voltar): ")
-			if alvo == "0" {
+			cat, ok := ConsultarCatalogoLedger(email, enviar)
+			if !ok {
 				continue
 			}
-			if strings.TrimSpace(alvo) == "" {
-				alvo = carteira.Endereco
+			if len(cat.Usuarios) == 0 {
+				fmt.Println("\n[AVISO]: nenhum usuário encontrado na blockchain.")
+				continue
 			}
-			exibirAuditoriaUsuario(email, alvo, enviar)
+			fmt.Println("\nUsuários disponíveis para auditoria:")
+			for i, u := range cat.Usuarios {
+				fmt.Printf("[%d] %s\n", i+1, formatarParticipanteCatalogo(u, cat.MeuEndereco))
+			}
+			fmt.Println("[0] Voltar")
+			idx, ok := selecionarIndiceMenu(len(cat.Usuarios), "Escolha o número do usuário (0 para voltar): ", ler)
+			if !ok {
+				continue
+			}
+			exibirAuditoriaUsuario(email, cat.Usuarios[idx].Endereco, enviar)
 
 		case "2":
-			reservaID := ler("ID da Reserva para auditar (0 para voltar): ")
-			if reservaID == "" || reservaID == "0" {
+			cat, ok := ConsultarCatalogoLedger(email, enviar)
+			if !ok {
 				continue
 			}
-			exibirAuditoriaItinerario(email, reservaID, enviar)
+			if len(cat.Escrows) == 0 {
+				fmt.Println("\n[AVISO]: nenhuma reserva/itinerário registrado na blockchain ainda.")
+				continue
+			}
+			fmt.Println("\nReservas / itinerários registrados na blockchain:")
+			for i, e := range cat.Escrows {
+				imprimirLinhaEscrowCatalogo(i+1, e)
+			}
+			fmt.Println("[0] Voltar")
+			idx, ok := selecionarIndiceMenu(len(cat.Escrows), "Escolha o número da reserva (0 para voltar): ", ler)
+			if !ok {
+				continue
+			}
+			exibirAuditoriaItinerario(email, cat.Escrows[idx].ReservaID, enviar)
 
 		case "0":
 			return

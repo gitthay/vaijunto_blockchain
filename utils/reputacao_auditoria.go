@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 
 	"vaiJunto/blockchain"
@@ -11,12 +12,38 @@ import (
 
 // Ações TCP de reputação pública e auditoria independente.
 const (
-	AcaoAvaliarViagem     TipoAcao = "AVALIAR_VIAGEM"
-	AcaoRegistrarAusencia TipoAcao = "REGISTRAR_AUSENCIA"
-	AcaoDenunciarUsuario  TipoAcao = "DENUNCIAR_USUARIO"
-	AcaoAuditarUsuario    TipoAcao = "AUDITAR_USUARIO"
-	AcaoAuditarItinerario TipoAcao = "AUDITAR_ITINERARIO"
+	AcaoAvaliarViagem        TipoAcao = "AVALIAR_VIAGEM"
+	AcaoRegistrarAusencia    TipoAcao = "REGISTRAR_AUSENCIA"
+	AcaoDenunciarUsuario     TipoAcao = "DENUNCIAR_USUARIO"
+	AcaoAuditarUsuario       TipoAcao = "AUDITAR_USUARIO"
+	AcaoAuditarItinerario    TipoAcao = "AUDITAR_ITINERARIO"
+	AcaoListarCatalogoLedger TipoAcao = "LISTAR_CATALOGO_LEDGER"
 )
+
+type ParticipanteCatalogo struct {
+	Endereco string `json:"endereco"`
+	Email    string `json:"email,omitempty"`
+	Papel    string `json:"papel,omitempty"`
+}
+
+type EscrowCatalogo struct {
+	ReservaID      string                 `json:"reserva_id"`
+	Status         string                 `json:"status"`
+	ValorTotal     uint64                 `json:"valor_total"`
+	HorarioPartida int64                  `json:"horario_partida,omitempty"`
+	Concluido      bool                   `json:"concluido"`
+	Cancelado      bool                   `json:"cancelado"`
+	EuParticipo    bool                   `json:"eu_participo"`
+	SouPassageiro  bool                   `json:"sou_passageiro"`
+	SouMotorista   bool                   `json:"sou_motorista"`
+	Participantes  []ParticipanteCatalogo `json:"participantes"`
+}
+
+type CatalogoLedger struct {
+	MeuEndereco string                 `json:"meu_endereco"`
+	Escrows     []EscrowCatalogo       `json:"escrows"`
+	Usuarios    []ParticipanteCatalogo `json:"usuarios"`
+}
 
 type PayloadAuditarUsuario struct {
 	Alvo string `json:"alvo"` // Endereço VJ-... ou e-mail do usuário
@@ -40,6 +67,8 @@ func TratarAcaoReputacaoEAuditoria(req MensagemRequisicao) (MensagemResposta, bo
 		return acaoAuditarUsuario(req), true
 	case AcaoAuditarItinerario:
 		return acaoAuditarItinerario(req), true
+	case AcaoListarCatalogoLedger:
+		return acaoListarCatalogoLedger(req), true
 	}
 	return MensagemResposta{}, false
 }
@@ -134,6 +163,173 @@ func acaoAuditarItinerario(req MensagemRequisicao) MensagemResposta {
 		return respostaFalha("Falha na auditoria do itinerário: " + err.Error())
 	}
 	return respostaOK("Auditoria independente do itinerário concluída.", aud)
+}
+
+func acaoListarCatalogoLedger(req MensagemRequisicao) MensagemResposta {
+	if cadeiaIndisponivel() {
+		return respostaFalha("Blockchain indisponível neste servidor.")
+	}
+	// Best-effort sync: funciona mesmo se outros servidores estiverem offline.
+	_ = sincronizarLedger()
+
+	meuEndereco, _ := enderecoDoUsuario(req.Usuario)
+	snap := CadeiaLocal.Estado().Snapshot()
+	mapaEmails := coletarUsuariosConsorcio()
+
+	emissores := make(map[string]bool, len(snap.Emissores))
+	for _, em := range snap.Emissores {
+		emissores[em] = true
+	}
+
+	// Ordem cronológica de criação dos escrows na blockchain
+	var ordemEscrows []string
+	vistosEscrows := make(map[string]bool, len(snap.Escrows))
+	for _, b := range CadeiaLocal.ObterBlocos() {
+		for _, tx := range b.Transacoes {
+			if tx.Tipo != blockchain.TxCriarEscrow {
+				continue
+			}
+			var p blockchain.PayloadCriarEscrow
+			if json.Unmarshal(tx.Payload, &p) == nil && p.ReservaID != "" && !vistosEscrows[p.ReservaID] {
+				if _, ok := snap.Escrows[p.ReservaID]; ok {
+					ordemEscrows = append(ordemEscrows, p.ReservaID)
+					vistosEscrows[p.ReservaID] = true
+				}
+			}
+		}
+	}
+	var restantes []string
+	for id := range snap.Escrows {
+		if !vistosEscrows[id] {
+			restantes = append(restantes, id)
+		}
+	}
+	sort.Strings(restantes)
+	ordemEscrows = append(ordemEscrows, restantes...)
+
+	participantesEmEscrow := make(map[string]bool)
+	escrowsCat := make([]EscrowCatalogo, 0, len(ordemEscrows))
+	for _, id := range ordemEscrows {
+		esc := snap.Escrows[id]
+		status := "ATIVA"
+		if esc.Concluido {
+			status = "CONCLUÍDA"
+		} else if esc.Cancelado {
+			if esc.CanceladoTardio {
+				status = "CANCELADA TARDIA"
+			} else {
+				status = "CANCELADA"
+			}
+		}
+
+		var parts []ParticipanteCatalogo
+		vistosPart := make(map[string]bool)
+		if esc.Passageiro != "" {
+			participantesEmEscrow[esc.Passageiro] = true
+			vistosPart[esc.Passageiro] = true
+			parts = append(parts, ParticipanteCatalogo{
+				Endereco: esc.Passageiro,
+				Email:    mapaEmails[esc.Passageiro],
+				Papel:    "Passageiro",
+			})
+		}
+		souMotorista := false
+		for _, tr := range esc.Trechos {
+			if tr.Motorista == "" {
+				continue
+			}
+			participantesEmEscrow[tr.Motorista] = true
+			if tr.Motorista == meuEndereco {
+				souMotorista = true
+			}
+			if !vistosPart[tr.Motorista] {
+				vistosPart[tr.Motorista] = true
+				parts = append(parts, ParticipanteCatalogo{
+					Endereco: tr.Motorista,
+					Email:    mapaEmails[tr.Motorista],
+					Papel:    "Motorista",
+				})
+			}
+		}
+		souPassageiro := esc.Passageiro == meuEndereco
+		escrowsCat = append(escrowsCat, EscrowCatalogo{
+			ReservaID:      esc.ReservaID,
+			Status:         status,
+			ValorTotal:     esc.ValorTotal,
+			HorarioPartida: esc.HorarioPartida,
+			Concluido:      esc.Concluido,
+			Cancelado:      esc.Cancelado,
+			EuParticipo:    souPassageiro || souMotorista,
+			SouPassageiro:  souPassageiro,
+			SouMotorista:   souMotorista,
+			Participantes:  parts,
+		})
+	}
+
+	// Lista consolidada de usuários (local + peers online + participantes/saldos na blockchain)
+	usuariosMap := make(map[string]ParticipanteCatalogo)
+	adicionarUsuario := func(end string) {
+		end = strings.TrimSpace(end)
+		if end == "" {
+			return
+		}
+		// Oculta contas técnicas de validadores/emissores, exceto se cadastrados como usuário ou participantes
+		if emissores[end] && mapaEmails[end] == "" && !participantesEmEscrow[end] && end != meuEndereco {
+			return
+		}
+		if _, ok := usuariosMap[end]; !ok {
+			usuariosMap[end] = ParticipanteCatalogo{
+				Endereco: end,
+				Email:    mapaEmails[end],
+			}
+		}
+	}
+	if meuEndereco != "" {
+		adicionarUsuario(meuEndereco)
+	}
+	for end := range mapaEmails {
+		adicionarUsuario(end)
+	}
+	for end := range snap.Saldos {
+		adicionarUsuario(end)
+	}
+	for end := range snap.Nonces {
+		adicionarUsuario(end)
+	}
+	for end := range participantesEmEscrow {
+		adicionarUsuario(end)
+	}
+
+	usuariosCat := make([]ParticipanteCatalogo, 0, len(usuariosMap))
+	for _, u := range usuariosMap {
+		usuariosCat = append(usuariosCat, u)
+	}
+	sort.Slice(usuariosCat, func(i, j int) bool {
+		if usuariosCat[i].Endereco == meuEndereco {
+			return true
+		}
+		if usuariosCat[j].Endereco == meuEndereco {
+			return false
+		}
+		ki := strings.ToLower(usuariosCat[i].Email)
+		kj := strings.ToLower(usuariosCat[j].Email)
+		if ki != "" && kj == "" {
+			return true
+		}
+		if ki == "" && kj != "" {
+			return false
+		}
+		if ki != kj {
+			return ki < kj
+		}
+		return usuariosCat[i].Endereco < usuariosCat[j].Endereco
+	})
+
+	return respostaOK("Catálogo do ledger carregado.", CatalogoLedger{
+		MeuEndereco: meuEndereco,
+		Escrows:     escrowsCat,
+		Usuarios:    usuariosCat,
+	})
 }
 
 func mensagemErroReputacao(err error) string {

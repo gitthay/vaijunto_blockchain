@@ -97,28 +97,30 @@ func MenuTokens(email string, carteira *Carteira, enviar EnviarFunc, ler func(st
 			imprimirResultado(resp)
 
 		case "3":
-			destino := ler("Destinatário (e-mail ou endereço VJ-..., 0 para voltar): ")
-			if destino == "" || destino == "0" {
+			cat, ok := ConsultarCatalogoLedger(email, enviar)
+			if !ok {
 				continue
 			}
-			if !strings.HasPrefix(destino, blockchain.PrefixoEndereco) {
-				payload, _ := json.Marshal(PayloadConsultarEndereco{Email: destino})
-				resp, enviou := enviar(MensagemRequisicao{Acao: AcaoConsultarEndereco, Usuario: email, Payload: payload})
-				if !enviou {
-					continue
+			var destinatarios []ParticipanteCatalogo
+			for _, u := range cat.Usuarios {
+				if u.Endereco != carteira.Endereco {
+					destinatarios = append(destinatarios, u)
 				}
-				if !resp.Sucesso {
-					fmt.Println("\n[ERRO]:", resp.Mensagem)
-					continue
-				}
-				var re RespostaEndereco
-				if err := json.Unmarshal(resp.Payload, &re); err != nil || re.Endereco == "" {
-					fmt.Println("\n[ERRO]: resposta de endereço inválida.")
-					continue
-				}
-				destino = re.Endereco
-				fmt.Println("Destinatário:", destino)
 			}
+			if len(destinatarios) == 0 {
+				fmt.Println("\n[AVISO]: nenhum outro usuário encontrado para transferência.")
+				continue
+			}
+			fmt.Println("\nDestinatários disponíveis:")
+			for i, u := range destinatarios {
+				fmt.Printf("[%d] %s\n", i+1, formatarParticipanteCatalogo(u, cat.MeuEndereco))
+			}
+			fmt.Println("[0] Voltar")
+			idxDest, ok := selecionarIndiceMenu(len(destinatarios), "Escolha o número do destinatário (0 para voltar): ", ler)
+			if !ok {
+				continue
+			}
+			destino := destinatarios[idxDest].Endereco
 			valor, ok := lerValorTokens("Quantidade de tokens a transferir (0 para voltar): ", ler)
 			if !ok {
 				continue

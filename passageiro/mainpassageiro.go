@@ -445,13 +445,53 @@ func main() {
 			if !ok {
 				continue
 			}
+			// Inclui também eventuais escrows ativos na blockchain ainda não sincronizados localmente
+			vistos := make(map[string]bool, len(reservas))
+			for _, r := range reservas {
+				vistos[r.ID] = true
+			}
+			if cat, okCat := utils.ConsultarCatalogoLedger(email, func(r utils.MensagemRequisicao) (utils.MensagemResposta, bool) {
+				return enviarRequisicaoTCP(&conexao, *serverAddr, email, senha, carteira, r, buf)
+			}); okCat {
+				for _, e := range cat.Escrows {
+					if e.SouPassageiro && !e.Concluido && !e.Cancelado && !vistos[e.ReservaID] {
+						reservas = append(reservas, utils.Reserva{
+							ID:         e.ReservaID,
+							ValorTotal: float64(e.ValorTotal),
+							Status:     "ESCROW PENDENTE NA BLOCKCHAIN",
+						})
+						vistos[e.ReservaID] = true
+					}
+				}
+			}
+			if len(reservas) == 0 {
+				utils.MensagemAviso("Você não possui reservas ativas.")
+				continue
+			}
 			for i, r := range reservas {
 				exibirDetalhesReserva(i+1, r)
 			}
-			id := lerTexto("ID da reserva (inclusive escrow pendente; 0 volta): ")
-			if id == "0" || id == "" {
+			fmt.Println("\n[0] Voltar ao menu")
+			var num int
+			cancelarEscolha := false
+			for {
+				entrada := lerTexto("Escolha o número da reserva (0 para voltar): ")
+				if entrada == "" || entrada == "0" {
+					cancelarEscolha = true
+					break
+				}
+				n, err := strconv.Atoi(entrada)
+				if err != nil || n < 1 || n > len(reservas) {
+					utils.MensagemErro(fmt.Sprintf("Informe um número entre 1 e %d (ou 0 para voltar).", len(reservas)))
+					continue
+				}
+				num = n
+				break
+			}
+			if cancelarEscolha {
 				continue
 			}
+			id := reservas[num-1].ID
 			if strings.ToLower(lerTexto("Confirma a operação? (s/n): ")) != "s" {
 				continue
 			}

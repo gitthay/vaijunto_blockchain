@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"time"
 	"vaiJunto/blockchain"
 )
@@ -39,6 +40,27 @@ func iniciarLedgerDistribuido(mux *http.ServeMux) error {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(RespostaEndereco{Email: email, Endereco: end})
+	})
+	mux.HandleFunc("/api/ledger/usuarios", func(w http.ResponseWriter, q *http.Request) {
+		if q.Method != http.MethodGet {
+			http.Error(w, "método inválido", 405)
+			return
+		}
+		mu.Lock()
+		usuarios, err := carregarUsuariosProtegidos()
+		mu.Unlock()
+		if err != nil {
+			http.Error(w, "erro ao listar usuários", 500)
+			return
+		}
+		lista := make([]RespostaEndereco, 0, len(usuarios))
+		for _, u := range usuarios {
+			if strings.TrimSpace(u.Endereco) != "" {
+				lista = append(lista, RespostaEndereco{Email: u.Email, Endereco: u.Endereco})
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(lista)
 	})
 
 	// Quando o Consenso BFT (NoConsensoLocal) está ativo, o consórcio opera 100% descentralizado
@@ -147,4 +169,67 @@ func buscarEnderecoRemoto(email string) (string, error) {
 		return "", fmt.Errorf("destinatário não encontrado")
 	}
 	return encontrado, nil
+}
+
+// coletarUsuariosConsorcio mapeia endereco -> email usando os usuários locais
+// e consulta best-effort aos peers online (nunca bloqueia se algum peer estiver offline).
+func coletarUsuariosConsorcio() map[string]string {
+	mapa := make(map[string]string)
+
+	mu.Lock()
+	locais, err := carregarUsuariosProtegidos()
+	mu.Unlock()
+	if err == nil {
+		for _, u := range locais {
+			if end := strings.TrimSpace(u.Endereco); end != "" && strings.TrimSpace(u.Email) != "" {
+				mapa[end] = u.Email
+			}
+		}
+	}
+
+	muPeers.RLock()
+	peers := make([]string, 0, len(PeersConsorcio))
+	for p := range PeersConsorcio {
+		peers = append(peers, p)
+	}
+	muPeers.RUnlock()
+
+	if len(peers) == 0 {
+		return mapa
+	}
+
+	clienteRapido := &http.Client{Timeout: 600 * time.Millisecond, Transport: transporteHTTP}
+	var (
+		muMapa sync.Mutex
+		wg     sync.WaitGroup
+	)
+	for _, p := range peers {
+		wg.Add(1)
+		go func(peerURL string) {
+			defer wg.Done()
+			resp, err := clienteRapido.Get(peerURL + "/api/ledger/usuarios")
+			if err != nil || resp == nil {
+				return
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				return
+			}
+			var remotos []RespostaEndereco
+			if json.NewDecoder(resp.Body).Decode(&remotos) != nil {
+				return
+			}
+			muMapa.Lock()
+			for _, u := range remotos {
+				if end := strings.TrimSpace(u.Endereco); end != "" && strings.TrimSpace(u.Email) != "" {
+					if _, existe := mapa[end]; !existe {
+						mapa[end] = u.Email
+					}
+				}
+			}
+			muMapa.Unlock()
+		}(p)
+	}
+	wg.Wait()
+	return mapa
 }
