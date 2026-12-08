@@ -36,10 +36,11 @@ Clientes (Motorista / Passageiro)  ── assinam transações localmente com ch
 
 Esta seção documenta os fundamentos técnicos que sustentam a segurança e a auditabilidade da solução.
 
-### 2.1 Identidade Criptográfica, Autenticidade e Não-Repúdio (`blockchain/crypto.go`)
+### 2.1 Identidade Criptográfica, Autenticidade e Não-Repúdio (`blockchain/crypto.go`, `utils/identidade.go`, `utils/usuarios.go`)
 - Cada participante (passageiro, motorista e nó validador de empresa) possui um par de chaves assimétricas **Ed25519** (`crypto/ed25519`).
-- A **chave privada** do usuário é armazenada exclusivamente na máquina cliente (`carteiras/`, permissão `0600`) e **nunca é enviada ao servidor**. A empresa armazena apenas a chave pública e o endereço derivado.
+- A **chave privada** do usuário é armazenada exclusivamente na máquina cliente (`carteiras/`, permissão `0600`) e **nunca é enviada ao servidor**. A empresa armazena apenas a chave pública, o endereço derivado e o hash da senha com **PBKDF2-HMAC-SHA256** (600.000 iterações com salt aleatório de 16 bytes).
 - O endereço público é derivado deterministicamente por `VJ-` + primeiros 40 caracteres hexadecimais de `SHA-256(ChavePublica)`.
+- **Autenticação de todas as operações TCP (`utils/identidade.go`):** cada requisição enviada pelo cliente carrega nonce aleatório de 32 bytes, timestamp (janela de 60 segundos) e assinatura Ed25519 registrada de forma durável (`usuarios.json.requisicoes.json`), bloqueando ataques de *replay* mesmo após reinicialização do servidor.
 - **Dupla trava de validação (`ValidarIdentidadeAssinada`):**
   1. Recalcula `DerivarEndereco(ChavePublica)` e verifica igualdade com o remetente declarado (impede uso de chave própria tentando se passar por outro endereço).
   2. Executa `ed25519.Verify` sobre os bytes canônicos da transação (qualquer alteração de 1 bit invalida a assinatura e impede falsificação).
@@ -57,9 +58,10 @@ Esta seção documenta os fundamentos técnicos que sustentam a segurança e a a
 - **Atomicidade de bloco (`visaoEstado`):** todas as transações de um bloco são aplicadas em um *overlay* em memória; se qualquer uma falhar, o bloco inteiro é rejeitado sem alterar o estado.
 - **Raiz de estado (`Estado.Raiz()`):** hash SHA-256 determinístico de saldos, nonces, *escrows*, cancelamentos e reputação, permitindo verificar instantaneamente a convergência entre os 4 nós.
 
-### 2.4 Escrow na Reserva e Distribuição Atômica (`blockchain/escrow.go`, `utils/reserva_tokens.go`)
+### 2.4 Escrow na Reserva e Distribuição Atômica (`blockchain/escrow.go`, `utils/reserva_tokens.go`, `utils/reserva_consistente.go`)
 - Antes da reserva, o servidor realiza cotação segura (`COTAR_RESERVA`) consultando preço, horário de partida e endereço criptográfico (`VJ-...`) dos motoristas diretamente nos servidores donos de cada trecho.
 - A confirmação da reserva acopla o **2PC dos assentos** à transação assinada `CRIAR_ESCROW`, bloqueando os créditos do passageiro no ledger.
+- **Consistência durável pós-queda (`utils/reserva_consistente.go`):** o coordenador grava a intenção da operação (`operacoes_escrow/`), os participantes persistem o *redo log* de assentos (`redo_escrow.json`) e o estado `PREPARED`/`COMMITTED` (`participantes_escrow/`). Uma decisão financeira confirmada na blockchain nunca é revertida por *timeout* do 2PC e é reconciliada automaticamente no boot e no *heartbeat*.
 - Na conclusão da viagem (`CONCLUIR_VIAGEM`), os valores de todos os trechos são creditados **atomicamente na mesma transação** aos respectivos motoristas (pertencentes a empresas distintas). Não é possível pagar parte dos motoristas e deixar outra parte sem receber.
 
 ### 2.5 Regras de Cancelamento Aplicadas pela Própria Rede (`blockchain/cancelamento.go`)
@@ -73,13 +75,14 @@ Esta seção documenta os fundamentos técnicos que sustentam a segurança e a a
 - Todos os registros são vinculados ao endereço `VJ-...` do usuário, acompanhando-o caso migre para outra empresa do consórcio.
 - A rede valida que autor e alvo realmente participaram daquele `ReservaID` (em papéis complementares `passageiro <-> motorista`), impede avaliação antes da conclusão da viagem e bloqueia registros duplicados.
 
-### 2.7 Consenso BFT por Quórum, Tolerância a Falhas e Rejeição de Adulteração (`blockchain/consenso.go`)
+### 2.7 Consenso BFT por Quórum, Rodadas Certificadas e Rejeição de Adulteração (`blockchain/consenso.go`, `blockchain/rodada.go`, `blockchain/restauracao.go`)
 - O consórcio permissionado de $N = 4$ empresas adota quórum BFT de $2f + 1 = 3$ assinaturas válidas (`QuorumMinimo(4) == 3`), tolerando $f = 1$ nó fora do ar **ou** $f = 1$ nó com histórico adulterado.
-- **Sem líder fixo:** qualquer uma das 4 empresas pode propor blocos (`POST /api/blockchain/propor`), coletar votos Ed25519 em paralelo e confirmar (`POST /api/blockchain/confirmar`) ao atingir quórum. Disputas simultâneas na mesma altura são resolvidas deterministicamente pelo menor endereço de proponente, sem deadlock.
-- **Controle de validadores (`VJ_VALIDADORES`):** impede que nós não autorizados participem do quórum.
-- **Rejeição automática de adulteração (`ValidarCadeiaComQuorum` + `SincronizarComPeers`):**
-  - Se um nó alterar seu `blockchain.json`, a verificação estrutural detecta a quebra de hash/Merkle/assinatura no boot.
-  - Mesmo que um nó malicioso tente forjar uma cadeia mais longa recalculando hashes locais, ele não consegue falsificar as assinaturas Ed25519 dos outros validadores para atingir quórum `3/4`; os demais nós rejeitam automaticamente a cadeia adulterada durante a sincronização periódica sem intervenção manual.
+- **Consenso por rodadas certificado V2 sem líder fixo (`blockchain/rodada.go`, `blockchain/rodada_rede.go`):** qualquer uma das 4 empresas pode coordenar uma rodada (`VJ_RODADA_ATIVACAO=1`) passando pelas fases certificadas de mudança de rodada, preparo e confirmação com separação de domínio criptográfico (`VAIJUNTO/CONSENSO/V2/...`) e persistência durável das promessas e votos em disco (`.rodadas.json` e `.votos.json`) antes de responder aos pares.
+- **Controle de validadores (`VJ_VALIDADORES`):** impede que nós não autorizados participem do quórum ou falsifiquem votos.
+- **Rejeição automática de adulteração e restauração segura no boot (`ValidarCadeiaComQuorum`, `SincronizarComPeers` e `AbrirBlockchainPermissionada`):**
+  - Se um nó tiver seu `blockchain.json` adulterado ou corrompido, a verificação no boot isola o arquivo suspeito em quarentena (`blockchain.json.adulterado.<sha256>`) antes de abrir os servidores TCP/HTTP.
+  - Em seguida, o nó solicita o histórico autenticado com desafio criptográfico (`GET /api/blockchain/recuperacao?desafio=...`) e só restaura automaticamente se os outros 3 validadores autorizados retornarem cadeias válidas, assinadas e compatíveis.
+  - Em operação normal, mesmo que um nó malicioso tente forjar uma cadeia mais longa recalculando hashes locais, ele não consegue falsificar as assinaturas Ed25519 do quórum `3/4`; os demais nós rejeitam automaticamente a cadeia adulterada sem intervenção manual.
 
 ### 2.8 Auditoria Independente (`blockchain/auditoria.go`)
 - Como cada empresa mantém uma cópia completa e validada da blockchain, qualquer participante pode auditar o histórico completo de um usuário (saldos, reputação e transações) ou de um itinerário (escrow, trechos, pagamentos, cancelamentos e ocorrências) via CLI ou REST (`/api/blockchain/auditoria/usuario` e `/api/blockchain/auditoria/itinerario`), mesmo com os servidores das empresas originalmente envolvidas offline.
@@ -101,16 +104,22 @@ vaijunto_blockchain/
 │   ├── reputacao.go                  # Avaliações, ausências no embarque e denúncias imutáveis
 │   ├── auditoria.go                  # Auditoria independente de usuário e de itinerário
 │   ├── consenso.go                   # Consenso BFT por quórum (4 nós), sincronização e rotas REST
+│   ├── rodada.go / rodada_rede.go    # Consenso BFT por rodadas certificado (V2) e comunicação P2P
+│   ├── recuperacao.go                # Persistência de votos, pré-checagem de quórum e recuperação de pendências
+│   ├── restauracao.go                # Quarentena de histórico adulterado e restauração autenticada no boot
 │   └── rede.go                       # Camada auxiliar legada de replicação (compatibilidade)
 ├── utils/
 │   ├── protocolos.go                 # Entidades de domínio e protocolo TCP
+│   ├── identidade.go                 # Assinatura Ed25519 e proteção anti-replay das requisições TCP
+│   ├── usuarios.go                   # Hash de senhas com PBKDF2-HMAC-SHA256 e persistência durável
 │   ├── servicos.go                   # Grafo/BFS, persistência isolada e gestão de contas
 │   ├── consorcio.go                  # API REST do consórcio, Heartbeat, Lamport, 2PC e acoplamento BFT
 │   ├── tokens.go / tokens_cliente.go # Operações e menu CLI de carteira de tokens
 │   ├── reserva_tokens.go             # Cotação segura e integração 2PC + Escrow
+│   ├── reserva_consistente.go        # Redo log de assentos e reconciliação durável 2PC + Escrow
 │   ├── ciclo_escrow.go               # Conclusão e cancelamento integrados à blockchain
-│   ├── reputacao_auditoria.go        # Handlers TCP de reputação e auditoria independente
-│   ├── reputacao_cliente.go          # Menus CLI de reputação e auditoria (passageiro e motorista)
+│   ├── reputacao_auditoria.go        # Handlers TCP de reputação, auditoria e catálogo de seleção
+│   ├── reputacao_cliente.go          # Menus CLI de reputação e auditoria por índice (passageiro e motorista)
 │   └── ledger_rede.go                # Roteamento financeiro via Consenso BFT descentralizado
 ├── motorista/mainmotorista.go        # Cliente CLI do motorista
 ├── passageiro/mainpassageiro.go      # Cliente CLI do passageiro
@@ -135,13 +144,20 @@ Além das rotas originais do consórcio (`/api/heartbeat`, `/api/caronas`, `/api
 
 | Método e Rota | Descrição |
 | :--- | :--- |
-| `GET /api/blockchain/identidade` | Retorna `validador_id`, `endereco`, `chave_publica`, `altura`, `hash_topo` e `quorum_minimo` |
-| `POST /api/blockchain/propor` | Recebe um bloco candidato, valida estrutura/estado e retorna `VotoValidador` assinado |
+| `GET /api/blockchain/identidade` | Retorna `validador_id`, `endereco`, `chave_publica`, `altura`, `hash_topo`, `ativacao_rodadas` e `quorum_minimo` |
+| `POST /api/blockchain/submeter` | Recebe transações para coordenação de bloco (usado no failover entre validadores) |
+| `POST /api/blockchain/rodadas/mudanca` | Fase 1 do consenso V2: promessa de mudança de rodada assinada pelo validador |
+| `POST /api/blockchain/rodadas/preparo` | Fase 2 do consenso V2: voto de preparo sobre proposta com certificado de rodada |
+| `POST /api/blockchain/rodadas/confirmacao` | Fase 3 do consenso V2: voto de confirmação após certificado de preparo |
+| `GET /api/blockchain/rodadas/estado` | Consulta estado persistido da rodada pendente para recuperação automática |
+| `POST /api/blockchain/propor` | Recebe bloco candidato (modo legado), valida estrutura/estado e retorna `VotoValidador` assinado |
 | `POST /api/blockchain/confirmar` | Recebe bloco com quórum de votos, revalida assinaturas e grava em disco |
 | `GET /api/blockchain/cadeia` | Retorna a cadeia completa de blocos para sincronização e auditoria |
+| `GET /api/blockchain/recuperacao?desafio=...` | Retorna histórico completo assinado com desafio único para restauração de nó adulterado |
 | `GET /api/blockchain/estado` | Retorna snapshot derivado (`saldos`, `nonces`, `escrows`, `reputacao`, `raiz_estado`) |
 | `GET /api/blockchain/auditoria/usuario?endereco=VJ-...` | Auditoria independente de saldo, reputação e histórico de um usuário |
 | `GET /api/blockchain/auditoria/itinerario?reserva_id=RES-...` | Auditoria independente de escrow, pagamentos, cancelamentos e ocorrências de um itinerário |
+| `GET /api/ledger/usuarios` | Lista pública de e-mails e endereços `VJ-...` para descoberta de participantes nos menus |
 
 ---
 
@@ -156,7 +172,7 @@ Na raiz do repositório, execute:
 ```powershell
 go run ./cmd/configurar-ledger
 ```
-Este comando cria (ou carrega) `dados/empresaA..D/validador_key.json` e atualiza automaticamente `VJ_EMISSORES` e `VJ_VALIDADORES` em `.env` e `ledger.env`.
+Este comando cria (ou carrega) `dados/empresaA..D/validador_key.json` e atualiza automaticamente `VJ_EMISSORES`, `VJ_VALIDADORES` e `VJ_RODADA_ATIVACAO` em `.env` e `ledger.env`.
 
 ### Passo 2A: Subir os 4 contêineres no mesmo computador (Docker Compose)
 No arquivo `.env`, defina os hosts internos do Docker (ou comente as linhas `IP_*`):
@@ -177,7 +193,7 @@ Portas expostas:
 - **empresaD**: TCP `localhost:8084` | HTTP `http://localhost:9084`
 
 ### Passo 2B: Subir em 4 computadores distintos no laboratório (1 contêiner por máquina)
-1. Copie o mesmo bloco `VJ_EMISSORES` e `VJ_VALIDADORES` (gerado em `ledger.env`) e a pasta `dados/<empresa>/validador_key.json` correspondente para cada computador.
+1. Copie o mesmo bloco `VJ_EMISSORES`, `VJ_VALIDADORES` e `VJ_RODADA_ATIVACAO` (gerado em `ledger.env`) e o arquivo `dados/<empresa>/validador_key.json` correspondente para cada computador.
 2. Em cada computador, ajuste `IP_A`, `IP_B`, `IP_C` e `IP_D` no `.env` com os IPs reais da rede local do laboratório.
 3. Suba apenas o contêiner daquela máquina:
 ```powershell
@@ -200,18 +216,22 @@ go run motorista/mainmotorista.go -server localhost:8081
 # Passageiro na Empresa D
 go run passageiro/mainpassageiro.go -server localhost:8084
 ```
-Nos menus de ambos os clientes estão disponíveis:
-- Carteira de Tokens (saldo, recarga, transferência assinada);
-- Reserva atômica com bloqueio em *escrow*, cancelamento (com regras na rede) e conclusão de viagem (*split* atômico);
-- Reputação Pública (avaliar viagem concluída, registrar ausência no embarque, denunciar);
-- Auditoria Independente (consultar histórico completo de qualquer usuário ou itinerário).
+Nos menus de ambos os clientes todas as seleções (reservas, conclusão/cancelamento de *escrow*, transferências, reputação e auditoria) são feitas **diretamente por índice numerado**, sem necessidade de digitar identificadores longos (`RES-...` ou `VJ-...`):
+- Carteira de Tokens (saldo, recarga e transferência assinada por seleção de destinatário);
+- Reserva atômica com bloqueio em *escrow*, cancelamento (pelo passageiro ou pelo motorista com devolução integral) e conclusão de viagem (*split* atômico);
+- Reputação Pública (avaliar viagem concluída, registrar ausência no embarque, denunciar participante);
+- Auditoria Independente (consultar histórico completo de qualquer usuário ou itinerário na blockchain local).
 
 ---
 
 ## 6. Como Executar os Testes e o Simulador Real
 
-### 6.1 Suíte Completa de Testes na pasta `testes/` (Problemas 2 e 3)
-Executa os 8 testes de concorrência/2PC do Problema 2 (`Test1` a `Test8`) e os 12 testes unificados de Blockchain/BFT/TCP do Problema 3 (`Test9` a `Test20`):
+### 6.1 Suíte Completa de Testes (Problemas 2 e 3)
+Para executar **todos os testes do projeto** (incluindo os testes unitários de identidade assinada, consistência 2PC+*escrow*, restauração pós-adulteração e os 20 testes de integração/concorrência em `testes/`):
+```powershell
+go test -count=1 ./...
+```
+Para executar com saída detalhada apenas a suíte unificada em `testes/` (`Test1` a `Test8` do Problema 2 e `Test9` a `Test20` do Problema 3):
 ```powershell
 go test -count=1 ./testes -v
 ```
@@ -224,8 +244,8 @@ go run simulador/mainsimulador.go
 Para rodar apontando para 4 computadores distintos no laboratório:
 ```powershell
 go run simulador/mainsimulador.go `
-  -tcp=192.168.1.10:8081,192.168.1.11:8082,192.168.1.12:8083,192.168.1.13:8084 `
-  -http=http://192.168.1.10:9081,http://192.168.1.11:9082,http://192.168.1.12:9083,http://192.168.1.13:9084
+  -tcp="192.168.1.10:8081,192.168.1.11:8082,192.168.1.12:8083,192.168.1.13:8084" `
+  -http="http://192.168.1.10:9081,http://192.168.1.11:9082,http://192.168.1.12:9083,http://192.168.1.13:9084"
 ```
 O simulador executa operações reais via TCP e HTTP nos 4 contêineres: cadastro com carteiras Ed25519, recarga de tokens, busca federada BFS inter-empresas (A+B+C pela D), reserva 2PC + *escrow*, conclusão com *split* atômico, bloqueio de avaliação falsa e gasto acima do saldo, cancelamento tardio (30%/70% + ocorrência), avaliações/denúncias e validação de convergência idêntica de `raiz_estado` nos 4 nós.
 
