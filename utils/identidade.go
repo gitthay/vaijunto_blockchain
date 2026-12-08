@@ -128,7 +128,6 @@ func enviarAssinada(conn net.Conn, req MensagemRequisicao, carteira *Carteira, p
 	if carteira == nil {
 		return resp, fmt.Errorf("carteira indisponível")
 	}
-	ExibirOperacaoPublica(req.Acao, carteira)
 	if err := AssinarOperacao(&req, carteira); err != nil {
 		return resp, err
 	}

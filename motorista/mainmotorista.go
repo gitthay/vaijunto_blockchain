@@ -12,14 +12,13 @@ import (
 	"strings"
 	"time"
 
-	"vaiJunto/blockchain"
 	"vaiJunto/utils"
 )
 
 var leitor = bufio.NewReader(os.Stdin)
 
 // limparTela limpa a área visível do terminal e reposiciona o cursor.
-func limparTela(carteira *utils.Carteira) {
+func limparTela() {
 	cmd := exec.Command("clear")
 	cmd.Stdout = os.Stdout
 	if cmd.Run() != nil {
@@ -27,7 +26,6 @@ func limparTela(carteira *utils.Carteira) {
 	}
 	// Limpa também o histórico visível em terminais compatíveis.
 	fmt.Print("\033[3J\033[H")
-	utils.ExibirIdentidadePublica(carteira)
 }
 
 // aguardarEnter mantém o resultado visível antes de retornar ao menu.
@@ -167,7 +165,7 @@ func main() {
 	var email, senha string
 	var carteira *utils.Carteira
 	for {
-		limparTela(nil)
+		limparTela()
 		utils.ExibirCabecalho("VAIJUNTO - MOTORISTA")
 		utils.ExibirCabecalho("Acesso")
 		fmt.Println("1. Entrar\n2. Criar conta\n0. Sair")
@@ -236,7 +234,7 @@ func main() {
 			aguardarEnter()
 		}
 		primeiraExibicao = false
-		limparTela(carteira)
+		limparTela()
 		utils.ExibirCabecalho("Menu principal")
 		fmt.Println("1. Publicar Nova Carona")
 		fmt.Println("2. Listar Minhas Caronas")
@@ -245,13 +243,12 @@ func main() {
 		fmt.Println("5. Carteira de Tokens")
 		fmt.Println("6. Reputação (Avaliar / Ausência / Denunciar)")
 		fmt.Println("7. Auditoria Independente (Usuário / Itinerário)")
-		fmt.Println("8. Cancelar Reserva em Escrow (Devolução Integral)")
 		fmt.Println("0. Sair")
 		utils.LinhaDivisoria()
 
 		opcao := lerTexto("Escolha uma opção: ")
 
-		limparTela(carteira)
+		limparTela()
 		switch opcao {
 		case "1":
 			utils.ExibirCabecalho("Publicar carona")
@@ -650,73 +647,6 @@ func main() {
 			utils.MenuAuditoria(email, carteira, func(r utils.MensagemRequisicao) (utils.MensagemResposta, bool) {
 				return enviarRequisicaoTCP(&conexao, *serverAddr, email, senha, carteira, r, buf)
 			}, lerTexto)
-		case "8":
-			utils.ExibirCabecalho("CANCELAR RESERVA EM ESCROW (MOTORISTA)")
-			enviarFn := func(r utils.MensagemRequisicao) (utils.MensagemResposta, bool) {
-				return enviarRequisicaoTCP(&conexao, *serverAddr, email, senha, carteira, r, buf)
-			}
-			cat, ok := utils.ConsultarCatalogoLedger(email, enviarFn)
-			if !ok {
-				continue
-			}
-			var ativas []utils.EscrowCatalogo
-			for _, e := range cat.Escrows {
-				if e.SouMotorista && !e.Concluido && !e.Cancelado {
-					ativas = append(ativas, e)
-				}
-			}
-			if len(ativas) == 0 {
-				utils.MensagemAviso("Você não possui reservas ativas em escrow para cancelar.")
-				continue
-			}
-			for i, e := range ativas {
-				extra := ""
-				if e.HorarioPartida > 0 {
-					extra = " | Partida: " + time.Unix(e.HorarioPartida, 0).Format("02/01/2006 15:04")
-				}
-				fmt.Printf("[%d] %s | Valor: %d tokens%s\n", i+1, e.ReservaID, e.ValorTotal, extra)
-			}
-			fmt.Println("\n[0] Voltar ao menu")
-			var escolha int
-			voltar := false
-			for {
-				entrada := lerTexto("Escolha o número da reserva para cancelar (0 para voltar): ")
-				if entrada == "" || entrada == "0" {
-					voltar = true
-					break
-				}
-				n, err := strconv.Atoi(entrada)
-				if err != nil || n < 1 || n > len(ativas) {
-					utils.MensagemErro(fmt.Sprintf("Informe um número entre 1 e %d (ou 0 para voltar).", len(ativas)))
-					continue
-				}
-				escolha = n - 1
-				break
-			}
-			if voltar {
-				continue
-			}
-			if strings.ToLower(lerTexto("Confirmar cancelamento com devolução integral ao passageiro? (s/n): ")) != "s" {
-				continue
-			}
-			respSaldo, ok := enviarFn(utils.MensagemRequisicao{Acao: utils.AcaoSaldoTokens, Usuario: email})
-			if !ok || !respSaldo.Sucesso {
-				utils.MensagemErro(respSaldo.Mensagem)
-				continue
-			}
-			var saldo utils.RespostaSaldo
-			if json.Unmarshal(respSaldo.Payload, &saldo) != nil {
-				continue
-			}
-			tx, err := blockchain.NovaTransacaoCancelarEscrow(carteira, ativas[escolha].ReservaID, saldo.ProximoNonce, time.Now().Unix())
-			if err != nil {
-				utils.MensagemErro(err.Error())
-				continue
-			}
-			rawTx, _ := json.Marshal(tx)
-			if respCanc, ok := enviarFn(utils.MensagemRequisicao{Acao: utils.AcaoCancelarReserva, Usuario: email, Payload: rawTx}); ok {
-				exibirResposta(respCanc)
-			}
 		case "0":
 			utils.MensagemAviso("Saindo...")
 			return

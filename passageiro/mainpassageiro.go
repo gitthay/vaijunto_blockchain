@@ -19,7 +19,7 @@ import (
 var leitor = bufio.NewReader(os.Stdin)
 
 // limparTela limpa o terminal e o histórico em terminais compatíveis.
-func limparTela(carteira *utils.Carteira) {
+func limparTela() {
 	cmd := exec.Command("clear")
 	cmd.Stdout = os.Stdout
 	if cmd.Run() != nil {
@@ -27,7 +27,6 @@ func limparTela(carteira *utils.Carteira) {
 	}
 	// Limpa também o histórico visível em terminais compatíveis.
 	fmt.Print("\033[3J\033[H")
-	utils.ExibirIdentidadePublica(carteira)
 }
 
 // aguardarEnter mantém os resultados visíveis antes de voltar ao menu.
@@ -177,7 +176,7 @@ func main() {
 	var email, senha string
 	var carteira *utils.Carteira
 	for {
-		limparTela(nil)
+		limparTela()
 		utils.ExibirCabecalho("VAIJUNTO - PASSAGEIRO")
 		utils.ExibirCabecalho("Autenticação")
 		fmt.Println("1. Entrar\n2. Criar conta\n0. Sair")
@@ -261,7 +260,7 @@ func main() {
 			return
 		}
 		primeiraExibicao = false
-		limparTela(carteira)
+		limparTela()
 		utils.ExibirCabecalho("Menu principal")
 		fmt.Println("1. Buscar/Reservar Caronas")
 		fmt.Println("2. Minhas Reservas")
@@ -275,7 +274,7 @@ func main() {
 
 		opcao := lerTexto("Escolha uma opção: ")
 
-		limparTela(carteira)
+		limparTela()
 		switch opcao {
 		case "1":
 			utils.ExibirCabecalho("Buscar itinerários")
@@ -445,53 +444,13 @@ func main() {
 			if !ok {
 				continue
 			}
-			// Inclui também eventuais escrows ativos na blockchain ainda não sincronizados localmente
-			vistos := make(map[string]bool, len(reservas))
-			for _, r := range reservas {
-				vistos[r.ID] = true
-			}
-			if cat, okCat := utils.ConsultarCatalogoLedger(email, func(r utils.MensagemRequisicao) (utils.MensagemResposta, bool) {
-				return enviarRequisicaoTCP(&conexao, *serverAddr, email, senha, carteira, r, buf)
-			}); okCat {
-				for _, e := range cat.Escrows {
-					if e.SouPassageiro && !e.Concluido && !e.Cancelado && !vistos[e.ReservaID] {
-						reservas = append(reservas, utils.Reserva{
-							ID:         e.ReservaID,
-							ValorTotal: float64(e.ValorTotal),
-							Status:     "ESCROW PENDENTE NA BLOCKCHAIN",
-						})
-						vistos[e.ReservaID] = true
-					}
-				}
-			}
-			if len(reservas) == 0 {
-				utils.MensagemAviso("Você não possui reservas ativas.")
-				continue
-			}
 			for i, r := range reservas {
 				exibirDetalhesReserva(i+1, r)
 			}
-			fmt.Println("\n[0] Voltar ao menu")
-			var num int
-			cancelarEscolha := false
-			for {
-				entrada := lerTexto("Escolha o número da reserva (0 para voltar): ")
-				if entrada == "" || entrada == "0" {
-					cancelarEscolha = true
-					break
-				}
-				n, err := strconv.Atoi(entrada)
-				if err != nil || n < 1 || n > len(reservas) {
-					utils.MensagemErro(fmt.Sprintf("Informe um número entre 1 e %d (ou 0 para voltar).", len(reservas)))
-					continue
-				}
-				num = n
-				break
-			}
-			if cancelarEscolha {
+			id := lerTexto("ID da reserva (inclusive escrow pendente; 0 volta): ")
+			if id == "0" || id == "" {
 				continue
 			}
-			id := reservas[num-1].ID
 			if strings.ToLower(lerTexto("Confirma a operação? (s/n): ")) != "s" {
 				continue
 			}

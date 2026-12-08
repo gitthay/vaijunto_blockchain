@@ -65,8 +65,8 @@ type EnviarFunc func(req MensagemRequisicao) (MensagemResposta, bool)
 // MenuTokens exibe o submenu da carteira de tokens (saldo, recarga e transferência).
 // As transações de transferência são assinadas aqui, no cliente: a chave privada nunca é enviada.
 func MenuTokens(email string, carteira *Carteira, enviar EnviarFunc, ler func(string) string) {
+	ExibirIdentidadePublica(carteira)
 	for {
-		ExibirIdentidadePublica(carteira)
 		fmt.Println("\n------------ CARTEIRA DE TOKENS ------------")
 		fmt.Println("1. Ver saldo")
 		fmt.Println("2. Recarregar tokens (criar moedas)")
@@ -97,30 +97,28 @@ func MenuTokens(email string, carteira *Carteira, enviar EnviarFunc, ler func(st
 			imprimirResultado(resp)
 
 		case "3":
-			cat, ok := ConsultarCatalogoLedger(email, enviar)
-			if !ok {
+			destino := ler("Destinatário (e-mail ou endereço VJ-..., 0 para voltar): ")
+			if destino == "" || destino == "0" {
 				continue
 			}
-			var destinatarios []ParticipanteCatalogo
-			for _, u := range cat.Usuarios {
-				if u.Endereco != carteira.Endereco {
-					destinatarios = append(destinatarios, u)
+			if !strings.HasPrefix(destino, blockchain.PrefixoEndereco) {
+				payload, _ := json.Marshal(PayloadConsultarEndereco{Email: destino})
+				resp, enviou := enviar(MensagemRequisicao{Acao: AcaoConsultarEndereco, Usuario: email, Payload: payload})
+				if !enviou {
+					continue
 				}
+				if !resp.Sucesso {
+					fmt.Println("\n[ERRO]:", resp.Mensagem)
+					continue
+				}
+				var re RespostaEndereco
+				if err := json.Unmarshal(resp.Payload, &re); err != nil || re.Endereco == "" {
+					fmt.Println("\n[ERRO]: resposta de endereço inválida.")
+					continue
+				}
+				destino = re.Endereco
+				fmt.Println("Destinatário:", destino)
 			}
-			if len(destinatarios) == 0 {
-				fmt.Println("\n[AVISO]: nenhum outro usuário encontrado para transferência.")
-				continue
-			}
-			fmt.Println("\nDestinatários disponíveis:")
-			for i, u := range destinatarios {
-				fmt.Printf("[%d] %s\n", i+1, formatarParticipanteCatalogo(u, cat.MeuEndereco))
-			}
-			fmt.Println("[0] Voltar")
-			idxDest, ok := selecionarIndiceMenu(len(destinatarios), "Escolha o número do destinatário (0 para voltar): ", ler)
-			if !ok {
-				continue
-			}
-			destino := destinatarios[idxDest].Endereco
 			valor, ok := lerValorTokens("Quantidade de tokens a transferir (0 para voltar): ", ler)
 			if !ok {
 				continue
@@ -204,13 +202,4 @@ func ExibirIdentidadePublica(carteira *Carteira) {
 		return
 	}
 	fmt.Printf("\nChave pública (Ed25519): %s\nEndereço: %s\n\n", carteira.ChavePublica, carteira.Endereco)
-}
-
-// ExibirOperacaoPublica mostra a chave completa da carteira que assina a operação.
-// Não imprime o conteúdo da carteira, a senha, o desafio ou a chave privada.
-func ExibirOperacaoPublica(acao TipoAcao, carteira *Carteira) {
-	if carteira == nil {
-		return
-	}
-	fmt.Printf("\nOperação: %s\nChave pública (Ed25519): %s\nEndereço: %s\n", acao, carteira.ChavePublica, carteira.Endereco)
 }

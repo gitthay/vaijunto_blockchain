@@ -56,6 +56,8 @@ func conectarECadastrar(addr, email, senha string, tipo utils.TipoUsuario) (*cli
 		conn.Close()
 		return nil, fmt.Errorf("cadastro de %s em %s falhou: %s", email, addr, resp.Mensagem)
 	}
+	fmt.Printf("Identidade cadastrada no simulador: %s\n", email)
+	utils.ExibirIdentidadePublica(cart)
 	return c, nil
 }
 
