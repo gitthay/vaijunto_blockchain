@@ -178,5 +178,8 @@ func ReservarComTokens(email string, req ReservaComTokens) (*Reserva, error) {
 	if err = CadeiaLocal.Estado().ValidarTransacao(req.Transacao); err != nil {
 		return nil, err
 	}
+	if NoConsensoLocal != nil && !NoConsensoLocal.TemQuorumDisponivel() {
+		return nil, blockchain.ErrQuorumNaoAtingido
+	}
 	return coordenarEscrow(email, it, p.ReservaID, req.Transacao)
 }

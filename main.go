@@ -447,6 +447,10 @@ func main() {
 		if err != nil {
 			continue
 		}
+		if tcpConn, ok := conn.(*net.TCPConn); ok {
+			_ = tcpConn.SetKeepAlive(true)
+			_ = tcpConn.SetKeepAlivePeriod(5 * time.Second)
+		}
 		go gerenciarConexao(conn)
 	}
 }

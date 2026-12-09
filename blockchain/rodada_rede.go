@@ -58,35 +58,60 @@ func (n *NoConsenso) copiarPeersRodada() []string {
 }
 func coletarRodada[T, R any](n *NoConsenso, rota string, p T, local func(T) (R, error)) []R {
 	peers := n.copiarPeersRodada()
-	resultados := make(chan R, len(peers)+1)
-	var wg sync.WaitGroup
+	type item struct {
+		val R
+		ok  bool
+	}
+	resultados := make(chan item, len(peers))
+	var out []R
 	if v, e := local(p); e == nil {
-		resultados <- v
+		out = append(out, v)
 	}
 	raw, e := json.Marshal(p)
 	if e != nil {
 		return nil
 	}
 	for _, peer := range peers {
-		wg.Add(1)
 		go func(url string) {
-			defer wg.Done()
 			resp, e := n.clienteHTTP.Post(url+rotaRodadas+rota, "application/json", bytes.NewReader(raw))
 			if e != nil {
+				resultados <- item{}
 				return
 			}
 			defer resp.Body.Close()
 			var v R
 			if resp.StatusCode == 200 && json.NewDecoder(resp.Body).Decode(&v) == nil {
-				resultados <- v
+				resultados <- item{val: v, ok: true}
+				return
 			}
+			resultados <- item{}
 		}(peer)
 	}
-	wg.Wait()
-	close(resultados)
-	var out []R
-	for v := range resultados {
-		out = append(out, v)
+	quorum := n.Quorum()
+	var grace <-chan time.Time
+	var timer *time.Timer
+	if len(out) >= quorum {
+		timer = time.NewTimer(150 * time.Millisecond)
+		grace = timer.C
+	}
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
+	for i := 0; i < len(peers); i++ {
+		select {
+		case res := <-resultados:
+			if res.ok {
+				out = append(out, res.val)
+				if timer == nil && len(out) >= quorum {
+					timer = time.NewTimer(150 * time.Millisecond)
+					grace = timer.C
+				}
+			}
+		case <-grace:
+			return out
+		}
 	}
 	return out
 }
@@ -262,7 +287,7 @@ func (n *NoConsenso) recuperadorPreferencial() bool {
 		resp, e := n.clienteHTTP.Get(url + "/api/blockchain/identidade")
 		if e == nil {
 			var id IdentidadeNo
-			ok := resp.StatusCode == 200 && json.NewDecoder(resp.Body).Decode(&id) == nil && n.verificarValidadorAutorizado(id.Endereco, id.ChavePublica) == nil && id.AtivacaoRodadas == n.alturaAtivacaoRodadas
+			ok := resp.StatusCode == 200 && json.NewDecoder(resp.Body).Decode(&id) == nil && !id.FalhaPersistencia && n.verificarValidadorAutorizado(id.Endereco, id.ChavePublica) == nil && id.AtivacaoRodadas == n.alturaAtivacaoRodadas
 			resp.Body.Close()
 			if ok {
 				return false

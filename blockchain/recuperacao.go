@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"path/filepath"
 	"sync"
 	"time"
 )
@@ -82,11 +83,18 @@ func (n *NoConsenso) persistirVoto(b Bloco) error {
 	return nil
 }
 func gravarVotos(path string, dados []byte) error {
-	f, e := os.OpenFile(path+".tmp", os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
+	dir := filepath.Dir(path)
+	f, e := os.CreateTemp(dir, ".vj-tmp-*")
 	if e != nil {
 		return e
 	}
-	defer os.Remove(path + ".tmp")
+	tmpPath := f.Name()
+	renomeado := false
+	defer func() {
+		if !renomeado {
+			_ = os.Remove(tmpPath)
+		}
+	}()
 	_, e = f.Write(dados)
 	if e == nil {
 		e = f.Sync()
@@ -98,7 +106,19 @@ func gravarVotos(path string, dados []byte) error {
 	if e != nil {
 		return e
 	}
-	return os.Rename(path+".tmp", path)
+	// Em volumes montados no Windows/OneDrive/Docker Desktop, o arquivo alvo pode estar
+	// brevemente travado por antivírus/sincronização durante os.Rename; fazemos retry curto.
+	pausas := []time.Duration{15, 30, 45, 60, 90, 120, 150, 200}
+	for tentativa := 0; tentativa <= len(pausas); tentativa++ {
+		if e = os.Rename(tmpPath, path); e == nil {
+			renomeado = true
+			return nil
+		}
+		if tentativa < len(pausas) {
+			time.Sleep(pausas[tentativa] * time.Millisecond)
+		}
+	}
+	return e
 }
 func mesmasTransacoes(a, b []Transacao) bool {
 	if len(a) != len(b) {
@@ -120,34 +140,51 @@ func (n *NoConsenso) blocoDasTransacoes(txs []Transacao) (Bloco, bool) {
 	return Bloco{}, false
 }
 
+// TemQuorumDisponivel informa se há validadores saudáveis suficientes alcançáveis para formar quórum.
+func (n *NoConsenso) TemQuorumDisponivel() bool {
+	return n.quorumDisponivel()
+}
+
 // Pré-checagem apenas de disponibilidade; não substitui o quórum assinado.
 func (n *NoConsenso) quorumDisponivel() bool {
 	n.mu.Lock()
 	peers := append([]string(nil), n.peers...)
+	falhaLocal := n.falhaPersistenciaRodadas
 	n.mu.Unlock()
-	vistos := map[string]bool{n.carteira.Endereco: true}
-	var mu sync.Mutex
-	var wg sync.WaitGroup
+	vistos := map[string]bool{}
+	if !falhaLocal {
+		vistos[n.carteira.Endereco] = true
+	}
+	quorum := n.Quorum()
+	if len(vistos) >= quorum {
+		return true
+	}
+	respostas := make(chan string, len(peers))
 	for _, p := range peers {
-		wg.Add(1)
 		go func(url string) {
-			defer wg.Done()
 			r, e := n.clienteHTTP.Get(url + "/api/blockchain/identidade")
 			if e != nil {
+				respostas <- ""
 				return
 			}
 			defer r.Body.Close()
 			var id IdentidadeNo
-			if r.StatusCode != http.StatusOK || json.NewDecoder(r.Body).Decode(&id) != nil || n.verificarValidadorAutorizado(id.Endereco, id.ChavePublica) != nil || id.AtivacaoRodadas != n.alturaAtivacaoRodadas {
+			if r.StatusCode != http.StatusOK || json.NewDecoder(r.Body).Decode(&id) != nil || id.FalhaPersistencia || n.verificarValidadorAutorizado(id.Endereco, id.ChavePublica) != nil || id.AtivacaoRodadas != n.alturaAtivacaoRodadas {
+				respostas <- ""
 				return
 			}
-			mu.Lock()
-			vistos[id.Endereco] = true
-			mu.Unlock()
+			respostas <- id.Endereco
 		}(p)
 	}
-	wg.Wait()
-	return len(vistos) >= n.Quorum()
+	for i := 0; i < len(peers); i++ {
+		if end := <-respostas; end != "" {
+			vistos[end] = true
+			if len(vistos) >= quorum {
+				return true
+			}
+		}
+	}
+	return len(vistos) >= quorum
 }
 
 func (n *NoConsenso) temVotoProprio(b Bloco) bool {

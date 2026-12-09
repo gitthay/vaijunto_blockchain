@@ -59,23 +59,39 @@ func enviarRequisicaoTCP(conexao *net.Conn, serverAddr, email, senha string, car
 
 	utils.MensagemAviso(fmt.Sprintf("A conexão com o servidor (%s) foi perdida! Tentando reconectar...", serverAddr))
 
-	novaConn, errDial := net.DialTimeout("tcp", serverAddr, 2*time.Second)
-	if errDial != nil {
-		utils.MensagemErro(fmt.Sprintf("O servidor (%s) caiu e continua fora do ar no momento. Aguarde ele voltar e tente novamente.", serverAddr))
-		return utils.MensagemResposta{}, false
-	}
+	var (
+		novaConn          net.Conn
+		respAuthReconexao utils.MensagemResposta
+	)
+	for tentativa := 0; tentativa < 3; tentativa++ {
+		if tentativa > 0 {
+			time.Sleep(600 * time.Millisecond)
+		} else {
+			time.Sleep(250 * time.Millisecond)
+		}
+		var errDial error
+		novaConn, errDial = net.DialTimeout("tcp", serverAddr, 2*time.Second)
+		if errDial != nil {
+			utils.MensagemErro(fmt.Sprintf("O servidor (%s) caiu e continua fora do ar no momento. Aguarde ele voltar e tente novamente.", serverAddr))
+			return utils.MensagemResposta{}, false
+		}
 
-	// Servidor voltou: reautentica automaticamente a sessão do passageiro
-	respAuthReconexao, err := utils.AutenticarConexao(novaConn, utils.AcaoAutenticar, email, senha, utils.TipoPassageiro, carteira)
-	if err != nil {
-		novaConn.Close()
-		return utils.MensagemResposta{}, false
-	}
-
-	if !respAuthReconexao.Sucesso {
+		// Servidor voltou: reautentica automaticamente a sessão do passageiro
+		var err error
+		respAuthReconexao, err = utils.AutenticarConexao(novaConn, utils.AcaoAutenticar, email, senha, utils.TipoPassageiro, carteira)
+		if err != nil {
+			novaConn.Close()
+			return utils.MensagemResposta{}, false
+		}
+		if respAuthReconexao.Sucesso {
+			break
+		}
 		_ = novaConn.Close()
-		utils.MensagemErro(respAuthReconexao.Mensagem)
-		return utils.MensagemResposta{}, false
+		novaConn = nil
+		if !strings.Contains(respAuthReconexao.Mensagem, "já está conectado") || tentativa == 2 {
+			utils.MensagemErro(respAuthReconexao.Mensagem)
+			return utils.MensagemResposta{}, false
+		}
 	}
 	// Não reenvia automaticamente: a operação anterior pode ter sido confirmada
 	// antes da perda da resposta (especialmente recargas e publicação de caronas).

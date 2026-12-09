@@ -232,13 +232,8 @@ func (bc *Blockchain) salvarSemLock() error {
 		return fmt.Errorf("erro ao serializar blockchain: %w", err)
 	}
 
-	arquivoTemp := bc.caminhoArquivo + ".tmp"
-	if err := os.WriteFile(arquivoTemp, dados, 0644); err != nil {
-		return fmt.Errorf("erro ao gravar arquivo temporário da blockchain: %w", err)
-	}
-	if err := os.Rename(arquivoTemp, bc.caminhoArquivo); err != nil {
-		_ = os.Remove(arquivoTemp)
-		return fmt.Errorf("erro ao substituir arquivo da blockchain: %w", err)
+	if err := gravarVotos(bc.caminhoArquivo, dados); err != nil {
+		return fmt.Errorf("erro ao gravar arquivo da blockchain: %w", err)
 	}
 	return nil
 }
@@ -265,11 +260,5 @@ func (bc *Blockchain) salvarEstadoSemLock() {
 		return
 	}
 	arq := bc.ArquivoEstado()
-	temp := arq + ".tmp"
-	if err := os.WriteFile(temp, dados, 0644); err != nil {
-		return
-	}
-	if err := os.Rename(temp, arq); err != nil {
-		_ = os.Remove(temp)
-	}
+	_ = gravarVotos(arq, dados)
 }

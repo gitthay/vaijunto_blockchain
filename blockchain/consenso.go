@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"sort"
 	"strings"
@@ -38,13 +39,14 @@ type ConfigConsenso struct {
 
 // IdentidadeNo descreve a identidade pública e o estado do topo da cadeia de um nó do consórcio.
 type IdentidadeNo struct {
-	ValidadorID     string `json:"validador_id"`
-	Endereco        string `json:"endereco"`
-	ChavePublica    string `json:"chave_publica"`
-	Altura          int    `json:"altura"`
-	HashTopo        string `json:"hash_topo"`
-	QuorumMinimo    int    `json:"quorum_minimo"`
-	AtivacaoRodadas uint64 `json:"ativacao_rodadas,omitempty"`
+	ValidadorID       string `json:"validador_id"`
+	Endereco          string `json:"endereco"`
+	ChavePublica      string `json:"chave_publica"`
+	Altura            int    `json:"altura"`
+	HashTopo          string `json:"hash_topo"`
+	QuorumMinimo      int    `json:"quorum_minimo"`
+	AtivacaoRodadas   uint64 `json:"ativacao_rodadas,omitempty"`
+	FalhaPersistencia bool   `json:"falha_persistencia,omitempty"`
 }
 
 // NoConsenso coordena a proposição de blocos, votação assinada (Ed25519),
@@ -123,6 +125,16 @@ func novoNoConsensoBase(cfg ConfigConsenso) (*NoConsenso, error) {
 	if timeout <= 0 {
 		timeout = 3 * time.Second
 	}
+	dialTimeout := 500 * time.Millisecond
+	if timeout < dialTimeout {
+		dialTimeout = timeout
+	}
+	transporte := &http.Transport{
+		DialContext:         (&net.Dialer{Timeout: dialTimeout, KeepAlive: 15 * time.Second}).DialContext,
+		MaxIdleConns:        100,
+		MaxIdleConnsPerHost: 32,
+		IdleConnTimeout:     30 * time.Second,
+	}
 
 	no := &NoConsenso{
 		validadorID:            cfg.ValidadorID,
@@ -135,7 +147,7 @@ func novoNoConsensoBase(cfg ConfigConsenso) (*NoConsenso, error) {
 		autorizarTransacao:     cfg.AutorizarTransacao,
 		votosEmitidos:          make(map[uint64]string),
 		propostasVotadas:       make(map[uint64]Bloco),
-		clienteHTTP:            &http.Client{Timeout: timeout},
+		clienteHTTP:            &http.Client{Timeout: timeout, Transport: transporte},
 		alturaAtivacaoRodadas:  cfg.AlturaAtivacaoRodadas,
 		estadosRodadas:         make(map[uint64]estadoRodada),
 	}
@@ -212,15 +224,19 @@ func (n *NoConsenso) AtualizarPeers(peers []string, totalValidadores int) {
 
 // Identidade retorna o resumo público da identidade e do estado atual da cadeia deste nó.
 func (n *NoConsenso) Identidade() IdentidadeNo {
+	n.mu.Lock()
+	falha := n.falhaPersistenciaRodadas
+	n.mu.Unlock()
 	topo := n.cadeia.UltimoBloco()
 	return IdentidadeNo{
-		ValidadorID:     n.validadorID,
-		Endereco:        n.carteira.Endereco,
-		ChavePublica:    n.carteira.ChavePublica,
-		Altura:          n.cadeia.Altura(),
-		HashTopo:        topo.Hash,
-		QuorumMinimo:    n.Quorum(),
-		AtivacaoRodadas: n.alturaAtivacaoRodadas,
+		ValidadorID:       n.validadorID,
+		Endereco:          n.carteira.Endereco,
+		ChavePublica:      n.carteira.ChavePublica,
+		Altura:            n.cadeia.Altura(),
+		HashTopo:          topo.Hash,
+		QuorumMinimo:      n.Quorum(),
+		AtivacaoRodadas:   n.alturaAtivacaoRodadas,
+		FalhaPersistencia: falha,
 	}
 }
 
@@ -288,6 +304,9 @@ func (n *NoConsenso) ProporEConfirmarBloco(transacoes []Transacao) (Bloco, error
 	if len(transacoes) == 0 {
 		return Bloco{}, ErrSemTransacoesParaBloco
 	}
+	if !n.quorumDisponivel() {
+		return Bloco{}, ErrQuorumNaoAtingido
+	}
 
 	// Se o nó conhece sua própria URL e peers, aplica visão determinística com failover automático
 	nosOrdenados := n.listarNosOrdenados()
@@ -328,6 +347,7 @@ func (n *NoConsenso) ProporEConfirmarBloco(transacoes []Transacao) (Bloco, error
 			}
 			return bloco, nil
 		}
+		return Bloco{}, ErrQuorumNaoAtingido
 	}
 
 	return n.proporLocalmente(transacoes)
@@ -585,25 +605,36 @@ func (n *NoConsenso) SincronizarComPeers() (bool, error) {
 	peers := append([]string(nil), n.peers...)
 	n.mu.Unlock()
 
-	var melhorCadeia []Bloco
+	var (
+		melhorCadeia []Bloco
+		wg           sync.WaitGroup
+		muSync       sync.Mutex
+	)
 	alturaAtual := n.cadeia.Altura()
 
 	for _, peerURL := range peers {
-		cadeiaPeer, err := n.buscarCadeiaPeer(peerURL)
-		if err != nil {
-			continue // Peer offline ou indisponível
-		}
-		if len(cadeiaPeer) <= alturaAtual && len(cadeiaPeer) <= len(melhorCadeia) {
-			continue
-		}
-		// Rejeita automaticamente qualquer cadeia adulterada, com assinatura inválida ou sem quórum
-		if err := n.ValidarCadeiaComQuorum(cadeiaPeer); err != nil {
-			continue
-		}
-		if len(cadeiaPeer) > len(melhorCadeia) && len(cadeiaPeer) > alturaAtual {
-			melhorCadeia = cadeiaPeer
-		}
+		wg.Add(1)
+		go func(url string) {
+			defer wg.Done()
+			cadeiaPeer, err := n.buscarCadeiaPeer(url)
+			if err != nil {
+				return // Peer offline ou indisponível
+			}
+			if len(cadeiaPeer) <= alturaAtual {
+				return
+			}
+			// Rejeita automaticamente qualquer cadeia adulterada, com assinatura inválida ou sem quórum
+			if err := n.ValidarCadeiaComQuorum(cadeiaPeer); err != nil {
+				return
+			}
+			muSync.Lock()
+			if len(cadeiaPeer) > len(melhorCadeia) && len(cadeiaPeer) > alturaAtual {
+				melhorCadeia = cadeiaPeer
+			}
+			muSync.Unlock()
+		}(peerURL)
 	}
+	wg.Wait()
 
 	if len(melhorCadeia) == 0 {
 		return false, nil
@@ -840,18 +871,26 @@ func (n *NoConsenso) propagarBlocoConfirmado(bloco Bloco) {
 		return
 	}
 
-	var wg sync.WaitGroup
+	concluidos := make(chan struct{}, len(n.peers))
 	for _, peerURL := range n.peers {
-		wg.Add(1)
 		go func(url string) {
-			defer wg.Done()
+			defer func() { concluidos <- struct{}{} }()
 			resp, err := n.clienteHTTP.Post(url+"/api/blockchain/confirmar", "application/json", bytes.NewReader(payload))
 			if err == nil && resp != nil {
 				resp.Body.Close()
 			}
 		}(peerURL)
 	}
-	wg.Wait()
+	// Aguarda os peers rápidos (ou até 300ms) sem prender a resposta ao cliente por causa de nó offline.
+	timer := time.NewTimer(300 * time.Millisecond)
+	defer timer.Stop()
+	for i := 0; i < len(n.peers); i++ {
+		select {
+		case <-concluidos:
+		case <-timer.C:
+			return
+		}
+	}
 }
 
 func (n *NoConsenso) buscarCadeiaPeer(peerURL string) ([]Bloco, error) {

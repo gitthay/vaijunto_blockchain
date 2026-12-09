@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -53,7 +52,13 @@ func gravarJSONDuravel(path string, v interface{}) error {
 	if err != nil {
 		return err
 	}
-	defer os.Remove(f.Name())
+	tmpPath := f.Name()
+	renomeado := false
+	defer func() {
+		if !renomeado {
+			_ = os.Remove(tmpPath)
+		}
+	}()
 	if _, err = f.Write(b); err == nil {
 		err = f.Sync()
 	}
@@ -64,21 +69,20 @@ func gravarJSONDuravel(path string, v interface{}) error {
 	if err != nil {
 		return err
 	}
-	if err = os.Rename(f.Name(), path); err != nil {
-		return err
+	pausas := []time.Duration{15, 30, 45, 60, 90, 120, 150, 200}
+	for tentativa := 0; tentativa <= len(pausas); tentativa++ {
+		if err = os.Rename(tmpPath, path); err == nil {
+			renomeado = true
+			break
+		}
+		if tentativa < len(pausas) {
+			time.Sleep(pausas[tentativa] * time.Millisecond)
+		}
 	}
-	return sincronizarDiretorio(filepath.Dir(path))
-}
-func sincronizarDiretorio(dir string) error {
-	if runtime.GOOS == "windows" {
-		return nil
-	}
-	d, err := os.Open(dir)
 	if err != nil {
 		return err
 	}
-	defer d.Close()
-	return d.Sync()
+	return sincronizarDiretorio(filepath.Dir(path))
 }
 func lerJSONDuravel(path string, v interface{}) error {
 	b, err := os.ReadFile(path)
@@ -468,11 +472,20 @@ func avancarOperacaoEscrow(op *operacaoReserva) (*Reserva, error) {
 }
 
 func recuperarOperacoesEscrow() {
-	if CadeiaLocal == nil || !muCoordenador2PC.TryLock() {
+	if CadeiaLocal == nil {
+		return
+	}
+	paths, _ := filepath.Glob(filepath.Join(filepath.Dir(ArquivoReservas), "operacoes_escrow", "*.json"))
+	participantes, _ := filepath.Glob(filepath.Join(filepath.Dir(ArquivoReservas), "participantes_escrow", "*.json"))
+	if len(paths) == 0 && len(participantes) == 0 {
+		return
+	}
+	// Sincroniza o ledger fora do lock do coordenador 2PC para não bloquear reservas/conclusões.
+	syncOK := sincronizarLedger() == nil
+	if !muCoordenador2PC.TryLock() {
 		return
 	}
 	defer muCoordenador2PC.Unlock()
-	paths, _ := filepath.Glob(filepath.Join(filepath.Dir(ArquivoReservas), "operacoes_escrow", "*.json"))
 	for _, p := range paths {
 		var op operacaoReserva
 		if lerJSONDuravel(p, &op) == nil && op.Fase != "FINALIZADA" {
@@ -480,7 +493,7 @@ func recuperarOperacoesEscrow() {
 		}
 	}
 	// Participantes recuperam decisões financeiras mesmo sem o coordenador.
-	if err := sincronizarLedger(); err != nil {
+	if !syncOK {
 		return
 	}
 	reconciliarParticipantesEscrow()

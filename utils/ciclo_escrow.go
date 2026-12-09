@@ -220,15 +220,25 @@ func autorizarConclusaoDistribuida(tx blockchain.Transacao) error {
 	if err != nil {
 		return err
 	}
+	if len(peers) == 0 {
+		return fmt.Errorf("nenhum coordenador confirmou a conclusão da reserva")
+	}
+	respostas := make(chan bool, len(peers))
 	for _, p := range peers {
-		resp, err := clienteHTTP.Post(p+"/api/ledger/validar-conclusao", "application/json", bytes.NewReader(raw))
-		if err != nil {
-			continue
-		}
-		var ok bool
-		err = json.NewDecoder(resp.Body).Decode(&ok)
-		resp.Body.Close()
-		if err == nil && resp.StatusCode == http.StatusOK && ok {
+		go func(peerURL string) {
+			resp, err := clienteHTTP.Post(peerURL+"/api/ledger/validar-conclusao", "application/json", bytes.NewReader(raw))
+			if err != nil {
+				respostas <- false
+				return
+			}
+			var ok bool
+			err = json.NewDecoder(resp.Body).Decode(&ok)
+			resp.Body.Close()
+			respostas <- (err == nil && resp.StatusCode == http.StatusOK && ok)
+		}(p)
+	}
+	for i := 0; i < len(peers); i++ {
+		if <-respostas {
 			return nil
 		}
 	}

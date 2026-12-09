@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -34,6 +35,7 @@ var (
 	muSyncReservas    sync.Mutex
 	transacoesMemoria []Transacao2PC // Mantém os bloqueios temporários de 2PC exclusivamente em RAM (sem arquivo extra)
 	transporteHTTP    = &http.Transport{
+		DialContext:         (&net.Dialer{Timeout: 800 * time.Millisecond, KeepAlive: 15 * time.Second}).DialContext,
 		MaxIdleConns:        500,
 		MaxIdleConnsPerHost: 100,
 		IdleConnTimeout:     30 * time.Second,
@@ -224,48 +226,54 @@ func verificarPeersHeartbeat() {
 	}
 	muPeers.RUnlock()
 
+	var wg sync.WaitGroup
 	for _, urlPeer := range urls {
-		resp, err := clienteHeartbeat.Get(urlPeer + "/api/heartbeat")
-		onlineAgora := err == nil && resp != nil && resp.StatusCode == http.StatusOK
+		wg.Add(1)
+		go func(urlPeer string) {
+			defer wg.Done()
+			resp, err := clienteHeartbeat.Get(urlPeer + "/api/heartbeat")
+			onlineAgora := err == nil && resp != nil && resp.StatusCode == http.StatusOK
 
-		var empID string
-		var lamportRemoto uint64
-		if onlineAgora {
-			var dados struct {
-				EmpresaID string `json:"empresa_id"`
-				Lamport   uint64 `json:"lamport"`
-			}
-			_ = json.NewDecoder(resp.Body).Decode(&dados)
-			resp.Body.Close()
-			empID = dados.EmpresaID
-			lamportRemoto = dados.Lamport
-			AtualizarLamport(lamportRemoto)
-		} else if resp != nil {
-			resp.Body.Close()
-		}
-
-		muPeers.Lock()
-		peer, existe := PeersConsorcio[urlPeer]
-		if existe {
-			estavaOffline := !peer.Online
-			peer.Online = onlineAgora
-			if empID != "" {
-				peer.EmpresaID = empID
-			}
+			var empID string
+			var lamportRemoto uint64
 			if onlineAgora {
-				peer.UltimoPing = time.Now()
-				if estavaOffline {
-					RegistrarLog("[HEARTBEAT] Servidor parceiro %s (%s) voltou a ficar ONLINE!", urlPeer, empID)
-					go RecuperarTransacoesPendentes()
-					go sincronizarCaronasInativasComPeer(urlPeer)
-					go sincronizarReservasComPeers()
+				var dados struct {
+					EmpresaID string `json:"empresa_id"`
+					Lamport   uint64 `json:"lamport"`
 				}
-			} else if !estavaOffline {
-				RegistrarLog("[HEARTBEAT] Servidor parceiro %s ficou OFFLINE (timeout/falha detectada).", urlPeer)
+				_ = json.NewDecoder(resp.Body).Decode(&dados)
+				resp.Body.Close()
+				empID = dados.EmpresaID
+				lamportRemoto = dados.Lamport
+				AtualizarLamport(lamportRemoto)
+			} else if resp != nil {
+				resp.Body.Close()
 			}
-		}
-		muPeers.Unlock()
+
+			muPeers.Lock()
+			peer, existe := PeersConsorcio[urlPeer]
+			if existe {
+				estavaOffline := !peer.Online
+				peer.Online = onlineAgora
+				if empID != "" {
+					peer.EmpresaID = empID
+				}
+				if onlineAgora {
+					peer.UltimoPing = time.Now()
+					if estavaOffline {
+						RegistrarLog("[HEARTBEAT] Servidor parceiro %s (%s) voltou a ficar ONLINE!", urlPeer, empID)
+						go RecuperarTransacoesPendentes()
+						go sincronizarCaronasInativasComPeer(urlPeer)
+						go sincronizarReservasComPeers()
+					}
+				} else if !estavaOffline {
+					RegistrarLog("[HEARTBEAT] Servidor parceiro %s ficou OFFLINE (timeout/falha detectada).", urlPeer)
+				}
+			}
+			muPeers.Unlock()
+		}(urlPeer)
 	}
+	wg.Wait()
 }
 
 // ============================================================================
@@ -1710,9 +1718,15 @@ func NotificarCancelamentoCaronaAosPeers(caronaID string) {
 	}
 	muPeers.RUnlock()
 
+	var wg sync.WaitGroup
 	for _, urlPeer := range urls {
-		NotificarCancelamentoCaronaRemota(urlPeer, "", caronaID)
+		wg.Add(1)
+		go func(u string) {
+			defer wg.Done()
+			NotificarCancelamentoCaronaRemota(u, "", caronaID)
+		}(urlPeer)
 	}
+	wg.Wait()
 }
 
 // NotificarCancelamentoCaronaRemota envia POST /api/caronas/cancelada para um servidor do consórcio

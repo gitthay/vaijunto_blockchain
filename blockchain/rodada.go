@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"time"
 )
 
@@ -199,27 +198,37 @@ func (n *NoConsenso) validarPropostaRodada(p propostaRodada, topo Bloco) error {
 }
 
 // Toda promessa, preparo e certificado conhecido é gravado antes da resposta.
-// Se o disco falhar, este nó não emite novos votos até ser reiniciado e verificado.
+// Em falha transitória de escrita (ex.: trava momentânea de antivírus/OneDrive no volume),
+// reverte o estado em memória e recusa o voto com segurança; só trava o nó se o fsync
+// pós-substituição falhar de forma irrecuperável.
 func (n *NoConsenso) salvarRodada(altura uint64, e estadoRodada) error {
 	if n.falhaPersistenciaRodadas {
 		return errors.New("persistência de rodadas indisponível")
 	}
+	anterior, existia := n.estadosRodadas[altura]
 	n.estadosRodadas[altura] = e
 	dados, err := json.Marshal(n.estadosRodadas)
 	caminho := n.cadeia.caminhoArquivo + ".rodadas.json"
-	if err == nil {
-		err = gravarVotos(caminho, dados)
-	}
-	if err == nil && runtime.GOOS != "windows" {
-		var d *os.File
-		d, err = os.Open(filepath.Dir(caminho))
-		if err == nil {
-			err = d.Sync()
-			_ = d.Close()
-		}
-	}
 	if err != nil {
+		if existia {
+			n.estadosRodadas[altura] = anterior
+		} else {
+			delete(n.estadosRodadas, altura)
+		}
+		return fmt.Errorf("serialização de rodadas: %w", err)
+	}
+	if err = gravarVotos(caminho, dados); err != nil {
+		if existia {
+			n.estadosRodadas[altura] = anterior
+		} else {
+			delete(n.estadosRodadas, altura)
+		}
+		fmt.Fprintf(os.Stderr, "[CONSENSO ERRO] falha ao gravar rodadas (altura=%d): %v\n", altura, err)
+		return fmt.Errorf("persistência de rodadas: %w", err)
+	}
+	if err = sincronizarDiretorio(filepath.Dir(caminho)); err != nil {
 		n.falhaPersistenciaRodadas = true
+		fmt.Fprintf(os.Stderr, "[CONSENSO ERRO] falha ao sincronizar diretório de rodadas (altura=%d): %v\n", altura, err)
 		return fmt.Errorf("persistência de rodadas: %w", err)
 	}
 	return nil

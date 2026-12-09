@@ -121,7 +121,7 @@ func autenticarComPrazo(conn net.Conn, acao TipoAcao, email, senha string, tipo 
 	return enviarAssinada(conn, MensagemRequisicao{Acao: acao, Usuario: email, Payload: raw}, carteira, prazo)
 }
 func EnviarOperacaoAssinada(conn net.Conn, req MensagemRequisicao, carteira *Carteira) (MensagemResposta, error) {
-	return enviarAssinada(conn, req, carteira, 30*time.Second)
+	return enviarAssinada(conn, req, carteira, 60*time.Second)
 }
 func enviarAssinada(conn net.Conn, req MensagemRequisicao, carteira *Carteira, prazo time.Duration) (MensagemResposta, error) {
 	var resp MensagemResposta

@@ -108,7 +108,6 @@ func sincronizarLedger() error {
 }
 func submeterDistribuido(tx blockchain.Transacao) (blockchain.Bloco, error) {
 	if NoConsensoLocal != nil {
-		_, _ = NoConsensoLocal.SincronizarComPeers()
 		return NoConsensoLocal.ProporEConfirmarBloco([]blockchain.Transacao{tx})
 	}
 	r, err := redeFinanceira.Enviar(tx)

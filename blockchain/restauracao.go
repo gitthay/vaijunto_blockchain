@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"runtime"
 )
 
 // ErrRecuperacaoAguardandoPeers indica que o nó deve permanecer fora de serviço.
@@ -183,17 +182,6 @@ func isolarHistorico(path string, dados []byte) (string, error) {
 		return "", err
 	}
 	return backup, nil
-}
-func sincronizarDiretorio(dir string) error {
-	if runtime.GOOS == "windows" {
-		return nil
-	}
-	f, err := os.Open(dir)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	return f.Sync()
 }
 
 // Resposta autenticada com desafio novo: não aceita replay de histórico antigo
