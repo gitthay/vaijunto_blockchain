@@ -764,6 +764,13 @@ func CancelarCaronaMotorista(caronaID, motoristaID string, confirmouComPassageir
 				}
 			}
 			if temCaronaCancelada {
+				// Reservas cujo escrow já foi concluído permanecem no histórico e não liberam assento.
+				if reservaComEscrow(r.ID) && CadeiaLocal != nil {
+					if x, ok := CadeiaLocal.Estado().Escrow(r.ID); ok && x.Concluido {
+						novasReservas = append(novasReservas, r)
+						continue
+					}
+				}
 				marcarReservaAbortadaEmMemoria(r.ID)
 				for _, trechoReservado := range r.Itinerario {
 					urlSrv := strings.TrimRight(strings.TrimSpace(trechoReservado.ServidorURL), "/")

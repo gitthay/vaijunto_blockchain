@@ -564,6 +564,11 @@ func verificarCancelamentoCaronaEscrow(caronaID string, rs []Reserva) error {
 		if !reservaComEscrow(r.ID) {
 			continue
 		}
+		if CadeiaLocal != nil {
+			if x, ok := CadeiaLocal.Estado().Escrow(r.ID); ok && (x.Concluido || x.Cancelado) {
+				continue
+			}
+		}
 		for _, tr := range r.Itinerario {
 			if tr.CaronaID == caronaID && (tr.ServidorURL == "" || tr.ServidorURL == ServidorAtualURL) {
 				return fmt.Errorf("cancele o escrow da reserva %s antes de cancelar a carona", r.ID)

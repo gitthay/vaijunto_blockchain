@@ -463,9 +463,16 @@ func main() {
 			for i, r := range reservas {
 				exibirDetalhesReserva(i+1, r)
 			}
-			id := lerTexto("ID da reserva (inclusive escrow pendente; 0 volta): ")
+			id := lerTexto("Número da reserva ou ID RES-... (0 volta): ")
 			if id == "0" || id == "" {
 				continue
+			}
+			if idx, err := strconv.Atoi(id); err == nil {
+				if idx < 1 || idx > len(reservas) {
+					utils.MensagemErro("Número de reserva inválido.")
+					continue
+				}
+				id = reservas[idx-1].ID
 			}
 			if strings.ToLower(lerTexto("Confirma a operação? (s/n): ")) != "s" {
 				continue

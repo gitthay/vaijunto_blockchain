@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"vaiJunto/blockchain"
 	"vaiJunto/utils"
 )
 
@@ -643,11 +644,56 @@ func main() {
 				if strings.ToLower(confirmar) == "s" {
 					payloadConf, _ := json.Marshal(map[string]interface{}{"carona_id": caronaEscolhida.ID, "confirmar": true})
 					req.Payload = payloadConf
-					resp, ok = enviarRequisicaoTCP(&conexao, *serverAddr, email, senha, carteira, req, buf)
-					if !ok {
-						continue
+					for tentativa := 0; tentativa < 20; tentativa++ {
+						resp, ok = enviarRequisicaoTCP(&conexao, *serverAddr, email, senha, carteira, req, buf)
+						if !ok {
+							break
+						}
+						if resp.Sucesso {
+							exibirResposta(resp)
+							break
+						}
+						// Se houver escrow ativo, assina o cancelamento com a carteira do motorista (estorno 100% ao passageiro) e tenta de novo.
+						const prefixoEscrow = "cancele o escrow da reserva "
+						if carteira == nil || !strings.Contains(resp.Mensagem, prefixoEscrow) {
+							exibirResposta(resp)
+							break
+						}
+						idx := strings.Index(resp.Mensagem, prefixoEscrow)
+						resto := resp.Mensagem[idx+len(prefixoEscrow):]
+						campos := strings.Fields(resto)
+						if len(campos) == 0 || !strings.HasPrefix(campos[0], "RES-") {
+							exibirResposta(resp)
+							break
+						}
+						reservaID := campos[0]
+						saldoResp, okSaldo := enviarRequisicaoTCP(&conexao, *serverAddr, email, senha, carteira, utils.MensagemRequisicao{
+							Acao: utils.AcaoSaldoTokens, Usuario: email,
+						}, buf)
+						if !okSaldo || !saldoResp.Sucesso {
+							exibirResposta(saldoResp)
+							break
+						}
+						var infoSaldo utils.RespostaSaldo
+						if err := json.Unmarshal(saldoResp.Payload, &infoSaldo); err != nil {
+							utils.MensagemErro("Não foi possível obter nonce da carteira para cancelar o escrow.")
+							break
+						}
+						txCanc, err := blockchain.NovaTransacaoCancelarEscrow(carteira, reservaID, infoSaldo.ProximoNonce, time.Now().Unix())
+						if err != nil {
+							utils.MensagemErro(fmt.Sprintf("Falha ao assinar cancelamento do escrow %s: %v", reservaID, err))
+							break
+						}
+						rawTx, _ := json.Marshal(txCanc)
+						respCanc, okCanc := enviarRequisicaoTCP(&conexao, *serverAddr, email, senha, carteira, utils.MensagemRequisicao{
+							Acao: utils.AcaoCancelarReserva, Usuario: email, Payload: rawTx,
+						}, buf)
+						if !okCanc || !respCanc.Sucesso {
+							exibirResposta(respCanc)
+							break
+						}
+						exibirResposta(respCanc)
 					}
-					exibirResposta(resp)
 				}
 			}
 
